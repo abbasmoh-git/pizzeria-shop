@@ -138,6 +138,16 @@ def init_db():
         conn.execute("ALTER TABLE bestellungen ADD COLUMN rabatt_typ TEXT")
     if "rabatt_betrag" not in vorhandene_spalten:
         conn.execute("ALTER TABLE bestellungen ADD COLUMN rabatt_betrag REAL NOT NULL DEFAULT 0")
+    # Migration: Online-Rabatt + Treuebonus (ersetzt den bisherigen Neukundenrabatt,
+    # siehe Analyse/Freigabe vom 06.10.). rabatt_typ/rabatt_betrag bleiben als
+    # Gesamt-Summe weiter gültig (Legacy-Werte wie "neukunde" bleiben historisch
+    # unverändert erhalten); die beiden neuen Spalten liefern zusätzlich die für
+    # die getrennte Anzeige ("Online-Rabatt 10%" / "Treuebonus 10%") nötige
+    # Aufschlüsselung, die mit zwei Werten in einer Spalte nicht abbildbar wäre.
+    if "online_rabatt_betrag" not in vorhandene_spalten:
+        conn.execute("ALTER TABLE bestellungen ADD COLUMN online_rabatt_betrag REAL NOT NULL DEFAULT 0")
+    if "treue_rabatt_betrag" not in vorhandene_spalten:
+        conn.execute("ALTER TABLE bestellungen ADD COLUMN treue_rabatt_betrag REAL NOT NULL DEFAULT 0")
 
     # Kundenkonten.
     conn.execute("""
@@ -151,6 +161,39 @@ def init_db():
             erstellt_um TEXT NOT NULL,
             neukundenrabatt_verwendet INTEGER NOT NULL DEFAULT 0,
             treue_zaehler INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+    # Migration: ausgebautes Kundenkonto (Übersicht/Bestellungen/Treue & Rabatte/
+    # Persönliche Daten/Lieferadressen/Sicherheit/Einstellungen). Rein additiv -
+    # bestehende Konten/Bestellungen bleiben unverändert, neue Spalten bekommen
+    # unschädliche Defaults.
+    kunden_spalten = {row["name"] for row in conn.execute("PRAGMA table_info(kunden)")}
+    if "telefon" not in kunden_spalten:
+        conn.execute("ALTER TABLE kunden ADD COLUMN telefon TEXT NOT NULL DEFAULT ''")
+    if "geloescht_um" not in kunden_spalten:
+        # NULL = aktives Konto. Gesetzt = "Konto löschen" (siehe konto_account_loeschen()):
+        # Name/E-Mail/Telefon werden anonymisiert, der Passwort-Hash durch einen
+        # unbrauchbaren Zufallswert ersetzt, alle Sessions beendet - die Zeile selbst
+        # bleibt erhalten, damit kunde_id-Verweise in bestellungen/treue_ereignisse/
+        # rabatt_reservierungen (abrechnungs-/buchhaltungsrelevant) gültig bleiben.
+        conn.execute("ALTER TABLE kunden ADD COLUMN geloescht_um TEXT")
+
+    # Gespeicherte Lieferadressen (Schritt: Kundenkonto-Ausbau). Rein additiv, völlig
+    # unabhängig von der bestehenden Liefergebiet-/Adressvalidierung in
+    # berechne_bestellung()/liefergebiet_bestimmen() - diese Tabelle ist aktuell nur
+    # Verwaltung/Anzeige im Kundenkonto, wird NICHT in /bestellen oder
+    # /checkout-session gelesen oder geprüft, und ändert an deren Ablauf nichts.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS kunden_adressen (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kunde_id INTEGER NOT NULL,
+            strasse TEXT NOT NULL,
+            hausnummer TEXT NOT NULL,
+            plz TEXT NOT NULL,
+            ort TEXT NOT NULL,
+            zusatz TEXT NOT NULL DEFAULT '',
+            ist_standard INTEGER NOT NULL DEFAULT 0,
+            erstellt_um TEXT NOT NULL
         )
     """)
 
@@ -200,6 +243,17 @@ def init_db():
             erstellt_um TEXT NOT NULL
         )
     """)
+    # Treuebonus-System: pro Kunde darf gleichzeitig höchstens EINE offene
+    # ('reserviert') Treue-Reservierung existieren - dieser partielle UNIQUE-Index
+    # erzwingt das atomar auf DB-Ebene (siehe treue_bonus_reservieren()). Ein
+    # zweiter gleichzeitiger INSERT-Versuch für denselben Kunden schlägt mit
+    # IntegrityError fehl, statt dass zwei parallel offene Bestellungen beide
+    # den 20%-Bonus bekommen könnten.
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_rabatt_reservierungen_aktive_treue
+        ON rabatt_reservierungen(kunde_id)
+        WHERE rabatt_typ = 'treue' AND status = 'reserviert'
+    """)
 
     # Rein informative Hinweise für das Dashboard bei möglichem Mehrfachkonto-Missbrauch
     # des Neukundenrabatts. Blockiert nichts automatisch.
@@ -227,16 +281,34 @@ def jetzt_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def bestellung_speichern(bestellung: "Bestellung", status: str, kunde_id: int) -> str:
+def bestellung_speichern(bestellung: "Bestellung", status: str, kunde_id: int, order_id: str, rabatt_info: Optional[dict] = None) -> str:
     # kunde_id ist seit der Konto-Pflicht (Schritt 5) bei jeder neuen Bestellung
     # verpflichtend und stammt ausschließlich aus der serverseitig geprüften Session
     # der aufrufenden Endpunkte (/bestellen, /checkout-session) - niemals vom Client.
-    order_id = neue_bestellungs_id()
+    #
+    # order_id wird seit dem Online-Rabatt/Treuebonus-System (ersetzt den
+    # bisherigen Neukundenrabatt) bereits VOR diesem Aufruf von den Endpunkten
+    # erzeugt und an berechne_bestellung() durchgereicht, weil eine evtl.
+    # Treuebonus-Reservierung (siehe treue_bonus_reservieren()) schon dort,
+    # atomar an diese order_id gebunden, angelegt werden muss - zu diesem
+    # Zeitpunkt existiert die Bestellzeile selbst noch nicht.
+    #
+    # rabatt_info ist entweder None (kein eingeloggter Kunde - sollte durch die
+    # Login-Pflicht nie vorkommen) oder {"online_betrag": x, "treue_betrag": y,
+    # "treue_gewaehrt": bool} aus berechne_bestellung(). bestellung.gesamt
+    # enthält an dieser Stelle bereits die rabattierte Endsumme.
+    online_betrag = rabatt_info["online_betrag"] if rabatt_info else 0.0
+    treue_betrag = rabatt_info["treue_betrag"] if rabatt_info else 0.0
+    gesamt_rabatt = round(online_betrag + treue_betrag, 2)
+    rabatt_typ = None
+    if rabatt_info:
+        rabatt_typ = "online+treue" if treue_betrag > 0 else "online"
+
     conn = get_db()
     conn.execute(
         """INSERT INTO bestellungen
-           (id, erstellt_um, name, telefon, adresse, hinweis, artikel_json, gesamt, zahlung, status, bestellart, email, kunde_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           (id, erstellt_um, name, telefon, adresse, hinweis, artikel_json, gesamt, zahlung, status, bestellart, email, kunde_id, rabatt_typ, rabatt_betrag, online_rabatt_betrag, treue_rabatt_betrag)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             order_id,
             jetzt_iso(),
@@ -251,10 +323,22 @@ def bestellung_speichern(bestellung: "Bestellung", status: str, kunde_id: int) -
             bestellung.bestellart or "lieferung",
             bestellung.email or "",
             kunde_id,
+            rabatt_typ,
+            gesamt_rabatt,
+            online_betrag,
+            treue_betrag,
         ),
     )
     conn.commit()
     conn.close()
+
+    # Anders als der bisherige Neukundenrabatt wird der Treuezähler bewusst NICHT
+    # hier (auch nicht bei Barzahlung) erhöht: Das neue System zählt eine
+    # Bestellung ausschließlich beim tatsächlichen Erreichen von 'fertig' (siehe
+    # treue_ereignis_eintragen(), aufgerufen aus
+    # /dashboard/api/bestellungen/{order_id}/fertig) - für Bar- und
+    # Stripe-Bestellungen identisch, weil beide am Ende durch denselben
+    # Dashboard-Workflow laufen.
     return order_id
 
 
@@ -286,6 +370,12 @@ def pruefe_kunden_login(request: Request) -> sqlite3.Row:
     kunde = conn.execute("SELECT * FROM kunden WHERE id = ?", (session_zeile["kunde_id"],)).fetchone()
     conn.close()
     if kunde is None:
+        raise HTTPException(status_code=401, detail="Ungültige oder abgelaufene Session.")
+    # Zweite, unabhängige Absicherung: konto_account_loeschen() beendet beim Löschen
+    # bereits alle Sessions dieses Kunden, sodass dieser Fall normalerweise gar nicht
+    # erst eintritt - dieser Check schützt nur zusätzlich für den unwahrscheinlichen
+    # Fall einer noch nicht abgelaufenen, aber eigentlich schon ungültigen Session.
+    if kunde["geloescht_um"]:
         raise HTTPException(status_code=401, detail="Ungültige oder abgelaufene Session.")
 
     return kunde
@@ -493,29 +583,38 @@ def liefergebiet_bestimmen(adresse_text: str) -> Optional[str]:
     return "olfen" if ist_olfen else "erweitert"
 
 
-def berechne_bestellung(bestellung: "Bestellung"):
+def berechne_bestellung(bestellung: "Bestellung", kunde: Optional[sqlite3.Row] = None, order_id: Optional[str] = None):
     """Zentrale Prüfung für /bestellen und /checkout-session: Öffnungszeiten,
     Bestellart/Adresse/E-Mail, Artikelpreise und - bei Lieferung - serverseitig
     bestimmte Lieferzone samt Lieferkosten/Mindestbestellwert. Gibt
-    (finale_artikel, endsumme, fehler) zurück; fehler ist None, wenn alles in
-    Ordnung ist."""
+    (finale_artikel, endsumme, fehler, rabatt_info) zurück; fehler ist None, wenn
+    alles in Ordnung ist. rabatt_info ist None (kein eingeloggter Kunde) oder
+    {"online_betrag": x, "treue_betrag": y, "treue_gewaehrt": bool} - Online-Rabatt
+    und Treuebonus (ersetzen seit dem 06.10. den bisherigen Neukundenrabatt),
+    ausschließlich hier serverseitig ermittelt, niemals aus einem vom Client
+    mitgeschickten Wert übernommen. kunde ist optional, damit diese Funktion
+    (z. B. für zukünftige interne Zwecke) auch ohne Rabattprüfung aufrufbar bleibt.
+    order_id muss gesetzt sein, sobald kunde gesetzt ist: eine evtl.
+    Treuebonus-Reservierung wird hier atomar an genau diese order_id gebunden
+    (siehe treue_bonus_reservieren()) - die aufrufenden Endpunkte erzeugen die
+    order_id deshalb VOR diesem Aufruf, nicht erst in bestellung_speichern()."""
     fehler = pruefe_oeffnungszeiten()
     if fehler:
-        return None, None, fehler
+        return None, None, fehler, None
 
     fehler = bestellart_fehler(bestellung)
     if fehler:
-        return None, None, fehler
+        return None, None, fehler, None
 
     artikel_summe = 0.0
     for artikel in bestellung.artikel:
         if artikel.name not in PREISE:
-            return None, None, "Unbekannter Artikel!"
+            return None, None, "Unbekannter Artikel!", None
         artikel_summe += PREISE[artikel.name]
     artikel_summe = round(artikel_summe, 2)
 
     if round(bestellung.gesamt, 2) != artikel_summe:
-        return None, None, "Preis stimmt nicht!"
+        return None, None, "Preis stimmt nicht!", None
 
     finale_artikel = list(bestellung.artikel)
     lieferkosten = 0.0
@@ -526,16 +625,48 @@ def berechne_bestellung(bestellung: "Bestellung"):
             return None, None, (
                 "Diese Adresse konnte nicht bestätigt werden oder liegt außerhalb "
                 "unseres Liefergebiets. Bitte wähle eine Adresse aus den Vorschlägen aus."
-            )
+            ), None
         zonendaten = LIEFERZONEN[zone]
         if artikel_summe < zonendaten["mindest"]:
             mindest_text = f"{zonendaten['mindest']:.2f}".replace(".", ",")
-            return None, None, f"Mindestbestellwert für deine Adresse: {mindest_text} €"
+            return None, None, f"Mindestbestellwert für deine Adresse: {mindest_text} €", None
         lieferkosten = zonendaten["kosten"]
         finale_artikel.append(Artikel(name="Lieferkosten", preis=lieferkosten))
 
     endsumme = round(artikel_summe + lieferkosten, 2)
-    return finale_artikel, endsumme, None
+
+    # ===== Online-Rabatt + Treuebonus (ersetzt den bisherigen Neukundenrabatt) =====
+    # Online-Rabatt: 10% auf den gesamten Warenwert (artikel_summe) inkl. Getränke
+    # und Extras, aber OHNE Lieferkosten (die stecken ausschließlich in
+    # finale_artikel, nie in artikel_summe) - unconditional, kein Mindestbestellwert,
+    # gilt für jede eingeloggte Bestellung.
+    # Treuebonus: zusätzliche 10%, ebenfalls auf artikel_summe (nicht auf den schon
+    # reduzierten Betrag), bei jeder 5. qualifizierenden Bestellung. Qualifizierend
+    # heißt: mindestens ein echtes Gericht (ist_rabattfaehiges_gericht()) - reine
+    # Getränke-/Extra-Bestellungen bekommen den Online-Rabatt, aber nie den Bonus.
+    rabatt_info = None
+    if kunde is not None:
+        online_rabatt_betrag = round(artikel_summe * ONLINE_RABATT_PROZENT, 2)
+
+        treue_qualifizierend = any(
+            a.name in PREISE and ist_rabattfaehiges_gericht(a.name) for a in bestellung.artikel
+        )
+        treue_gewaehrt = False
+        treue_bonus_betrag = 0.0
+        if treue_qualifizierend and order_id is not None:
+            treue_gewaehrt = treue_bonus_reservieren(order_id, kunde["id"], kunde["treue_zaehler"])
+            if treue_gewaehrt:
+                treue_bonus_betrag = round(artikel_summe * TREUE_BONUS_PROZENT, 2)
+
+        gesamt_rabatt = round(online_rabatt_betrag + treue_bonus_betrag, 2)
+        endsumme = round(endsumme - gesamt_rabatt, 2)
+        rabatt_info = {
+            "online_betrag": online_rabatt_betrag,
+            "treue_betrag": treue_bonus_betrag,
+            "treue_gewaehrt": treue_gewaehrt,
+        }
+
+    return finale_artikel, endsumme, None, rabatt_info
 
 
 # ===== E-MAIL-VERSAND =====
@@ -1165,6 +1296,288 @@ PREISE = {
     "Extra: Extra Dressing Balsamico-Essig": 0.5,
 }
 
+# ===== NEUKUNDENRABATT (Schritt 7) - LEGACY, seit 06.10. durch das Online-Rabatt-/
+# Treuebonus-System (weiter unten) ERSETZT. Diese Konstanten/Funktion
+# rabatt_endgueltig_verbrauchen() werden von keinem neuen Code-Pfad mehr
+# aufgerufen und bleiben nur stehen, weil sie historische Daten (kunden.
+# neukundenrabatt_verwendet=1, die 'neukunde'-Zeile in rabatt_reservierungen für
+# den echten Bestandskunden) beschreiben, die nicht gelöscht/umgedeutet werden
+# sollen. ist_rabattfaehiges_gericht() direkt darunter wird dagegen WEITERHIN
+# aktiv verwendet - jetzt für die Treuebonus-Qualifikation. =====
+# Fachliche Definition (bereits mit dem Kunden abgestimmt): rabatt-/qualifikations-
+# fähig ist alles außer Getränken und "Weitere Beilagen"/Extras bzw. echten Extra-
+# Positionen. Desserts (Tiramisu) zählen bewusst als Gericht.
+NEUKUNDENRABATT_MINDESTWERT = 25.0  # Mindest-Warenwert der rabattfähigen Gerichte
+NEUKUNDENRABATT_PROZENT = 0.10      # 10 %
+
+# Diese beiden Listen sind exakt die Artikelnamen aus den gleichnamigen Speisekarten-
+# Abschnitten "Getränke" und "Weitere Beilagen" (index.html) - geprüft gegen PREISE:
+# zusammen mit der "Extra"-Präfix-Regel unten decken sie lückenlos alle 517
+# PREISE-Einträge ab (323 qualifizierende Gerichte, 179 Extra-Positionen, 10
+# Getränke, 5 Weitere Beilagen). Werden neue Getränke/Beilagen in die Speisekarte
+# aufgenommen, müssen sie hier ergänzt werden.
+NEUKUNDENRABATT_GETRAENKE_NAMEN = {
+    "Coca Cola (1,0l)", "Coca Cola light (1,0l)", "Fanta Orange (1,0l)", "Sprite (1,0l)",
+    "Mineralwasser (0,75l)", "Vino Bianco (0,75l)", "Vino Rosso (0,75l)", "Vino Rose (0,75l)",
+    "Chianti (0,75l)", "Lambrusco (0,75l)",
+}
+NEUKUNDENRABATT_BEILAGEN_NAMEN = {"Butter", "Soße", "Oliven", "Peperoni", "Schafskäse"}
+
+
+def ist_rabattfaehiges_gericht(name: str) -> bool:
+    """Bestimmt AUSSCHLIESSLICH serverseitig anhand der bestehenden Speisekarten-/
+    Preisstruktur (PREISE-Namenskonvention + die beiden Listen oben), ob ein Artikel
+    als "echtes Gericht" zählt - niemals anhand eines vom Client mitgeschickten,
+    frei manipulierbaren Flags. Ursprünglich für den (jetzt ersetzten)
+    Neukundenrabatt eingeführt; seit dem Online-Rabatt-/Treuebonus-System ist dies
+    zugleich exakt die Qualifikationsregel für den Treuezähler ("mindestens ein
+    echtes Gericht" - Getränke/"Weitere Beilagen"/Extras qualifizieren nicht, Pizza
+    + Getränk zählt als eine qualifizierende Bestellung, Desserts zählen als
+    Gericht). "Lieferkosten" ist kein PREISE-Artikel (wird erst in
+    berechne_bestellung als eigener Posten ergänzt) und daher hier zur Klarheit
+    ebenfalls explizit ausgeschlossen. Echte Extra-Positionen sind in PREISE
+    ausnahmslos mit dem Präfix "Extra" benannt (z. B. "Extra: Ananas",
+    "Extra [Klein]: Salami", "Extra: Extra Dressing Joghurt", "Extra: Mayonnaise")."""
+    if name == "Lieferkosten":
+        return False
+    if name.startswith("Extra"):
+        return False
+    if name in NEUKUNDENRABATT_GETRAENKE_NAMEN:
+        return False
+    if name in NEUKUNDENRABATT_BEILAGEN_NAMEN:
+        return False
+    return True
+
+
+def rabattfaehigen_warenwert_berechnen(artikel_liste) -> float:
+    """LEGACY (siehe Hinweis oben) - wurde für die 25-€-Mindestwertprüfung des
+    bisherigen Neukundenrabatts gebraucht. Das neue System rabattiert den
+    GESAMTEN Warenwert (artikel_summe in berechne_bestellung), nicht nur die
+    Gerichte, und kennt keinen Mindestwert mehr - diese Funktion wird daher von
+    keinem neuen Code-Pfad mehr aufgerufen. Summiert ausschließlich die
+    rabattfähigen (qualifizierenden) Artikel einer Bestellung, sauber auf Cent
+    gerundet."""
+    summe = sum(
+        PREISE[a.name] for a in artikel_liste
+        if a.name in PREISE and ist_rabattfaehiges_gericht(a.name)
+    )
+    return round(summe, 2)
+
+
+def rabatt_endgueltig_verbrauchen(order_id: str, kunde_id: int) -> None:
+    """Markiert den Neukundenrabatt für diesen Kunden endgültig als verbraucht. Wird
+    genau in dem Moment aufgerufen, in dem eine Bestellung mit rabatt_typ='neukunde'
+    tatsächlich final/bezahlt wird: bei Barzahlung sofort beim Anlegen (status
+    'eingegangen' ist dort bereits der Endzustand), bei Stripe erst im Webhook bei
+    bestätigter Zahlung (siehe dortiger Kommentar) - nicht schon bei einer
+    abgebrochenen oder fehlgeschlagenen Stripe-Zahlung, die dauerhaft bei
+    'warte_auf_zahlung' verharrt.
+
+    Das bedingte UPDATE (WHERE neukundenrabatt_verwendet = 0) ist eine einfache,
+    atomare Absicherung gegen den seltenen Fall, dass für denselben Kunden zwei
+    Bestellungen mit Neukundenrabatt parallel abgeschlossen werden (z. B. zwei
+    gleichzeitig offene Checkout-Versuche). Im Sinne von "noch keine große
+    Anti-Fraud-Architektur" wird dieser Sonderfall nur über die bereits vorhandene
+    risiko_meldungen-Tabelle protokolliert (für eine manuelle Kontrolle im
+    Dashboard), nicht blockiert oder rückabgewickelt - ein bereits erfolgter
+    Zahlungsvorgang (bar kassiert oder bei Stripe bezahlt) kann ohnehin nicht
+    rückwirkend zu einem anderen Preis gemacht werden."""
+    conn = get_db()
+    cur = conn.execute(
+        "UPDATE kunden SET neukundenrabatt_verwendet = 1 WHERE id = ? AND neukundenrabatt_verwendet = 0",
+        (kunde_id,),
+    )
+    bereits_anderweitig_verbraucht = cur.rowcount == 0
+    conn.execute(
+        "UPDATE rabatt_reservierungen SET status = 'verbraucht' WHERE order_id = ?",
+        (order_id,),
+    )
+    if bereits_anderweitig_verbraucht:
+        conn.execute(
+            "INSERT INTO risiko_meldungen (kunde_id, grund, erstellt_um) VALUES (?, ?, ?)",
+            (kunde_id, f"Neukundenrabatt evtl. doppelt gewährt (Bestellung {order_id})", jetzt_iso()),
+        )
+    conn.commit()
+    conn.close()
+
+
+# ===== ONLINE-RABATT + TREUEBONUS (ersetzt seit 06.10. den Neukundenrabatt) =====
+# Entscheidungen (mit dem Kunden final abgestimmt, siehe Freigabe vom 06.10.):
+# - Jede Bestellung über die Website erhält 10% Online-Rabatt auf den gesamten
+#   Warenwert inkl. Getränke/Extras, aber ohne Lieferkosten. Kein Mindestwert.
+# - Jede 5. qualifizierende Bestellung erhält zusätzlich 10% Treuebonus, ebenfalls
+#   auf dem ursprünglichen (nicht dem schon reduzierten) Warenwert - zusammen also
+#   echte 20% auf diese Bestellung.
+# - Qualifizierend für den Treuezähler ist eine Bestellung nur, wenn sie
+#   mindestens ein echtes Gericht enthält (ist_rabattfaehiges_gericht()). Reine
+#   Getränke-/Extra-Bestellungen bekommen den Online-Rabatt, zählen aber nicht.
+# - Der Zähler (kunden.treue_zaehler) wird AUSSCHLIESSLICH beim tatsächlichen
+#   Erst-Erreichen von 'fertig' erhöht (treue_ereignis_eintragen(), aufgerufen aus
+#   /dashboard/api/bestellungen/{order_id}/fertig) - niemals bei Bestellung oder
+#   Zahlungseingang. Das gilt identisch für Bar- und Stripe-Bestellungen, weil
+#   beide am Ende durch denselben Dashboard-Workflow laufen.
+# - Steht ein Kunde bei 4/5 (treue_zaehler % 5 == 4), darf der Bonus gleichzeitig
+#   nur für EINE offene Bestellung reserviert sein (treue_bonus_reservieren(),
+#   abgesichert durch den partiellen UNIQUE-Index in init_db()). Weitere parallel
+#   offene Bestellungen desselben Kunden bekommen in dieser Zeit nur den
+#   Online-Rabatt - zählen aber bei eigenem Erreichen von 'fertig' trotzdem ganz
+#   normal für den Zähler.
+# - Wird die reservierte Bestellung storniert/nicht bezahlt/erreicht sie nie
+#   'fertig', darf der Bonus nicht verloren gehen: treue_reservierung_stale_freigeben()
+#   gibt eine Reservierung automatisch wieder frei, deren Bestellung erkennbar
+#   nie fertig werden wird. Es gibt in diesem System KEINEN Storno-Endpunkt; die
+#   einzige real vorkommende Form von "nicht bezahlt" ist ein abgebrochener
+#   Stripe-Checkout, der dauerhaft bei 'warte_auf_zahlung' verharrt - das ist
+#   die praktische, im Code prüfbare Definition von "wird nie fertig".
+ONLINE_RABATT_PROZENT = 0.10   # 10% auf jede Bestellung
+TREUE_BONUS_PROZENT = 0.10     # zusätzliche 10% bei jeder 5. qualifizierenden Bestellung
+TREUE_ZYKLUS = 5
+# Wie lange eine Stripe-Bestellung unbezahlt bei 'warte_auf_zahlung' stehen darf,
+# bevor ihre Treue-Reservierung als abgebrochen gilt und automatisch freigegeben
+# wird. Vom Kunden festgelegt: 30 Minuten.
+TREUE_RESERVIERUNG_TIMEOUT_MINUTEN = 30
+
+
+def treue_reservierung_stale_freigeben(kunde_id: int) -> None:
+    """Gibt eine veraltete Treue-Reservierung dieses Kunden automatisch wieder
+    frei (status 'reserviert' -> 'freigegeben'), wenn die zugehörige Bestellung
+    erkennbar nie 'fertig' werden wird: seit mehr als
+    TREUE_RESERVIERUNG_TIMEOUT_MINUTEN unbezahlt bei 'warte_auf_zahlung' (ein
+    abgebrochener Stripe-Checkout). Ohne diese Freigabe würde der Bonus-Slot für
+    den Kunden dauerhaft blockiert bleiben, obwohl diese Bestellung nie zählen
+    wird. Wird vor jedem Reservierungsversuch aufgerufen (siehe
+    treue_bonus_reservieren())."""
+    conn = get_db()
+    grenze = (datetime.now(timezone.utc) - timedelta(minutes=TREUE_RESERVIERUNG_TIMEOUT_MINUTEN)).isoformat()
+    conn.execute(
+        """UPDATE rabatt_reservierungen
+           SET status = 'freigegeben'
+           WHERE kunde_id = ? AND rabatt_typ = 'treue' AND status = 'reserviert'
+             AND order_id IN (
+                 SELECT id FROM bestellungen WHERE status = 'warte_auf_zahlung' AND erstellt_um < ?
+             )""",
+        (kunde_id, grenze),
+    )
+    conn.commit()
+    conn.close()
+
+
+def treue_bonus_reservieren(order_id: str, kunde_id: int, aktueller_zaehler: int) -> bool:
+    """Versucht, für die kommende (qualifizierende) Bestellung den Treuebonus-Slot
+    atomar zu reservieren. Gibt True zurück, wenn diese Bestellung jetzt mit dem
+    zusätzlichen 10%-Bonus berechnet werden soll, sonst False.
+
+    aktueller_zaehler ist der zuletzt BESTÄTIGTE Zählerstand (kunden.treue_zaehler,
+    nur bei echtem Erreichen von 'fertig' erhöht). Das ist eine Prognose: Diese
+    Bestellung WÜRDE die TREUE_ZYKLUS-te sein, wenn sie als Nächste des Kunden
+    fertig wird. Der partielle UNIQUE-Index auf rabatt_reservierungen
+    (kunde_id, WHERE rabatt_typ='treue' AND status='reserviert') sorgt dafür,
+    dass bei mehreren gleichzeitig offenen Bestellungen desselben Kunden
+    garantiert nur die ERSTE, die hier erfolgreich reserviert, den Bonus
+    bekommt - alle anderen erhalten False und damit nur den Online-Rabatt."""
+    if aktueller_zaehler % TREUE_ZYKLUS != TREUE_ZYKLUS - 1:
+        return False
+
+    treue_reservierung_stale_freigeben(kunde_id)
+
+    conn = get_db()
+    try:
+        conn.execute(
+            """INSERT INTO rabatt_reservierungen (order_id, kunde_id, rabatt_typ, status, erstellt_um)
+               VALUES (?, ?, 'treue', 'reserviert', ?)""",
+            (order_id, kunde_id, jetzt_iso()),
+        )
+        conn.commit()
+        return True
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return False
+    finally:
+        conn.close()
+
+
+def treue_bonus_aktuell_frei(kunde: sqlite3.Row) -> bool:
+    """Rein informativ fürs Frontend (Live-Vorschau im Warenkorb, analog zum
+    bisherigen 'neukundenrabatt_verfuegbar'): true, wenn eine jetzt eingehende
+    qualifizierende Bestellung dieses Kunden den Treuebonus bekommen WÜRDE - d.h.
+    der Kunde steht bei 4/5 (o.ä.) UND der Bonus-Slot ist gerade nicht durch eine
+    andere offene Bestellung reserviert. Liest/schreibt dabei nichts Endgültiges
+    (keine Reservierung!) - die eigentliche, verbindliche Prüfung/Reservierung
+    passiert ausschließlich in treue_bonus_reservieren() beim tatsächlichen
+    Absenden einer Bestellung."""
+    if kunde["treue_zaehler"] % TREUE_ZYKLUS != TREUE_ZYKLUS - 1:
+        return False
+    treue_reservierung_stale_freigeben(kunde["id"])
+    conn = get_db()
+    aktive_reservierung = conn.execute(
+        "SELECT 1 FROM rabatt_reservierungen WHERE kunde_id = ? AND rabatt_typ = 'treue' AND status = 'reserviert'",
+        (kunde["id"],),
+    ).fetchone()
+    conn.close()
+    return aktive_reservierung is None
+
+
+def treue_ereignis_eintragen(order_id: str, kunde_id: int) -> None:
+    """Zählt eine Bestellung endgültig für den Treuezähler. Wird ausschließlich
+    aus /dashboard/api/bestellungen/{order_id}/fertig aufgerufen, und auch dort
+    nur, wenn der rowcount-Guard dort einen echten ERST-Übergang auf 'fertig'
+    bestätigt hat (status war vorher != 'fertig'). Die UNIQUE-Constraint auf
+    treue_ereignisse.order_id ist eine zweite, unabhängige Absicherung gegen
+    Doppelzählung (z. B. durch einen parallelen Request) - ein Insertversuch für
+    eine order_id, die schon einmal gezählt wurde, schlägt mit IntegrityError
+    fehl und wird hier als "bereits gezählt, nichts tun" behandelt.
+
+    Prüft die Gerichte-Qualifikation hier noch einmal unabhängig anhand der
+    tatsächlich gespeicherten artikel_json (nicht anhand eines evtl. zur
+    Bestellzeit gesetzten Flags) - und markiert, falls vorhanden, eine
+    'treue'-Reservierung dieser order_id als 'verbraucht'. Bestellungen ohne
+    Kundenkonto (kunde_id IS NULL, alte Gastbestellungen vor Schritt 5) werden
+    gar nicht erst mit kunde_id aufgerufen (siehe Aufrufer)."""
+    conn = get_db()
+    zeile = conn.execute(
+        "SELECT artikel_json FROM bestellungen WHERE id = ?", (order_id,)
+    ).fetchone()
+    if zeile is None:
+        conn.close()
+        return
+
+    artikel = json.loads(zeile["artikel_json"])
+    qualifiziert = any(
+        a["name"] in PREISE and ist_rabattfaehiges_gericht(a["name"]) for a in artikel
+    )
+    if not qualifiziert:
+        conn.close()
+        return
+
+    zaehler_zeile = conn.execute("SELECT treue_zaehler FROM kunden WHERE id = ?", (kunde_id,)).fetchone()
+    if zaehler_zeile is None:
+        conn.close()
+        return
+    neuer_zaehler = zaehler_zeile["treue_zaehler"] + 1
+
+    try:
+        conn.execute(
+            """INSERT INTO treue_ereignisse (kunde_id, order_id, erstellt_um, zaehlerstand_danach)
+               VALUES (?, ?, ?, ?)""",
+            (kunde_id, order_id, jetzt_iso(), neuer_zaehler),
+        )
+    except sqlite3.IntegrityError:
+        # order_id wurde bereits gezählt (z. B. durch einen parallelen Request) -
+        # das ist exakt der Schutz, den diese UNIQUE-Constraint bieten soll.
+        conn.rollback()
+        conn.close()
+        return
+
+    conn.execute("UPDATE kunden SET treue_zaehler = ? WHERE id = ?", (neuer_zaehler, kunde_id))
+    conn.execute(
+        """UPDATE rabatt_reservierungen SET status = 'verbraucht'
+           WHERE order_id = ? AND rabatt_typ = 'treue' AND status = 'reserviert'""",
+        (order_id,),
+    )
+    conn.commit()
+    conn.close()
+
+
 # Seit Schritt 5 ist eine gültige Kundensession für /bestellen verpflichtend
 # (pruefe_kunden_login() als Dependency). Ohne gültige Session lehnt FastAPI den
 # Request bereits VOR dem Funktionskörper mit 401 ab - es entsteht in diesem Fall
@@ -1178,7 +1591,11 @@ def bestellen(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe_kunden
     bestellung.name = f"{kunde['vorname']} {kunde['nachname']}".strip()
     bestellung.email = kunde["email"]
 
-    finale_artikel, endsumme, fehler = berechne_bestellung(bestellung)
+    # order_id wird hier (statt erst in bestellung_speichern()) erzeugt, weil eine
+    # evtl. Treuebonus-Reservierung in berechne_bestellung() bereits atomar an
+    # diese order_id gebunden wird (siehe treue_bonus_reservieren()).
+    order_id = neue_bestellungs_id()
+    finale_artikel, endsumme, fehler, rabatt_info = berechne_bestellung(bestellung, kunde, order_id=order_id)
     if fehler:
         print("❌ Bestellung abgelehnt:", fehler)
         return {"status": "error", "message": fehler}
@@ -1188,8 +1605,9 @@ def bestellen(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe_kunden
     bestellung.gesamt = endsumme
     # kunde_id stammt ausschließlich aus der geprüften Session (kunde["id"]) - niemals
     # aus einem vom Client mitgeschickten Feld, ein solches existiert im Bestellung-
-    # Modell auch gar nicht.
-    order_id = bestellung_speichern(bestellung, status="eingegangen", kunde_id=kunde["id"])
+    # Modell auch gar nicht. rabatt_info kommt ausschließlich aus berechne_bestellung(),
+    # niemals vom Client.
+    bestellung_speichern(bestellung, status="eingegangen", kunde_id=kunde["id"], order_id=order_id, rabatt_info=rabatt_info)
 
     print("✅ Neue Bestellung akzeptiert:", order_id)
     print("Name:", bestellung.name)
@@ -1221,13 +1639,20 @@ def checkout_session(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe
     bestellung.name = f"{kunde['vorname']} {kunde['nachname']}".strip()
     bestellung.email = kunde["email"]
 
-    # Preise, Öffnungszeiten, Adresse/Liefergebiet zuerst validieren (genau wie bei /bestellen)
-    finale_artikel, endsumme, fehler = berechne_bestellung(bestellung)
+    # order_id wird hier (statt erst in bestellung_speichern()) erzeugt - siehe
+    # Kommentar bei /bestellen. Preise, Öffnungszeiten, Adresse/Liefergebiet zuerst
+    # validieren (genau wie bei /bestellen); kunde wird mitgegeben, damit
+    # berechne_bestellung() Online-Rabatt und Treuebonus serverseitig prüfen und
+    # berechnen kann - niemals anhand von Client-Angaben.
+    order_id = neue_bestellungs_id()
+    finale_artikel, endsumme, fehler, rabatt_info = berechne_bestellung(bestellung, kunde, order_id=order_id)
     if fehler:
         return {"status": "error", "message": fehler}
 
     bestellung.artikel = finale_artikel
     bestellung.gesamt = endsumme
+    # berechnete_summe steckt bereits den ggf. abgezogenen Online-Rabatt/Treuebonus -
+    # Stripe bekommt dadurch automatisch exakt den rabattierten Endbetrag als unit_amount.
     berechnete_summe = endsumme
 
     # Artikelliste als lesbaren Text für Stripe-Beschreibung
@@ -1243,10 +1668,14 @@ def checkout_session(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe
     else:
         payment_methods = ["card", "paypal"]
 
-    # Bestellung schon jetzt speichern (Status: wartet auf Zahlung), damit wir
-    # eine order_id haben, die wir Stripe mitgeben und in die Erfolgsseite packen können.
-    # kunde_id wird hier bereits verbindlich gesetzt, nicht erst im Webhook.
-    order_id = bestellung_speichern(bestellung, status="warte_auf_zahlung", kunde_id=kunde["id"])
+    # Bestellung schon jetzt speichern (Status: wartet auf Zahlung), damit order_id
+    # (oben bereits erzeugt) in Stripe und die Erfolgsseite eingebettet werden kann.
+    # kunde_id wird hier bereits verbindlich gesetzt, nicht erst im Webhook. Eine evtl.
+    # Treuebonus-Reservierung wurde oben in berechne_bestellung() bereits angelegt -
+    # bleibt sie unbezahlt (abgebrochener Checkout), gibt
+    # treue_reservierung_stale_freigeben() sie nach Ablauf des Timeouts automatisch
+    # wieder frei, siehe dortiger Kommentar.
+    bestellung_speichern(bestellung, status="warte_auf_zahlung", kunde_id=kunde["id"], order_id=order_id, rabatt_info=rabatt_info)
 
     try:
         session = stripe.checkout.Session.create(
@@ -1322,13 +1751,23 @@ async def stripe_webhook(request: Request):
 
         if order_id:
             conn = get_db()
-            conn.execute(
+            update_ergebnis = conn.execute(
                 "UPDATE bestellungen SET status = 'eingegangen' WHERE id = ? AND status = 'warte_auf_zahlung'",
                 (order_id,),
             )
+            # rowcount > 0 heißt: DIESER Webhook-Aufruf hat den Übergang gerade eben
+            # tatsächlich vollzogen (nicht z. B. eine erneute Zustellung desselben
+            # Events durch Stripe, die die Zeile bereits vorher auf 'eingegangen'
+            # vorfindet). Nur dann darf ein evtl. reservierter Neukundenrabatt jetzt
+            # als endgültig verbraucht gelten - siehe rabatt_endgueltig_verbrauchen().
+            neu_uebergegangen = update_ergebnis.rowcount > 0
             conn.commit()
             zeile = conn.execute("SELECT * FROM bestellungen WHERE id = ?", (order_id,)).fetchone()
             conn.close()
+
+            if zeile is not None and neu_uebergegangen and zeile["rabatt_typ"] == "neukunde":
+                rabatt_endgueltig_verbrauchen(order_id, zeile["kunde_id"])
+
             # Bestellbestätigung erst jetzt verschicken (Zahlung ist bestätigt,
             # nicht schon beim Erstellen der Stripe-Session).
             if zeile is not None:
@@ -1412,6 +1851,14 @@ def dashboard_bestellungen(user: str = Depends(pruefe_dashboard_login)):
             "bestellart": r["bestellart"],
             "eta_minuten": r["eta_minuten"],
             "eta_gesetzt_um": r["eta_gesetzt_um"],
+            # Online-Rabatt/Treuebonus (siehe berechne_bestellung()/bestellung_speichern()) -
+            # werden hier nur zur ANZEIGE ausgegeben (z. B. für den Bestellzettel im
+            # Dashboard), nicht neu berechnet. r["gesamt"] bleibt unverändert die bereits
+            # rabattierte Endsumme.
+            "rabatt_typ": r["rabatt_typ"],
+            "rabatt_betrag": r["rabatt_betrag"],
+            "online_rabatt_betrag": r["online_rabatt_betrag"],
+            "treue_rabatt_betrag": r["treue_rabatt_betrag"],
         }
         for r in rows
     ]
@@ -1444,14 +1891,33 @@ def dashboard_eta_setzen(order_id: str, eingabe: EtaEingabe, user: str = Depends
 @app.post("/dashboard/api/bestellungen/{order_id}/fertig")
 def dashboard_fertig(order_id: str, user: str = Depends(pruefe_dashboard_login)):
     conn = get_db()
-    row = conn.execute("SELECT id FROM bestellungen WHERE id = ?", (order_id,)).fetchone()
+    row = conn.execute("SELECT id, kunde_id FROM bestellungen WHERE id = ?", (order_id,)).fetchone()
     if row is None:
         conn.close()
         raise HTTPException(status_code=404, detail="Bestellung nicht gefunden")
 
-    conn.execute("UPDATE bestellungen SET status = 'fertig' WHERE id = ?", (order_id,))
+    # rowcount-Guard: Das UPDATE greift nur, wenn der Status gerade JETZT
+    # tatsächlich zum ersten Mal auf 'fertig' wechselt. Ein zweiter Klick, ein
+    # Dashboard-Reload oder ein erneuter Request auf dieselbe order_id findet die
+    # Zeile bereits bei 'fertig' vor und ändert nichts mehr - neu_uebergegangen
+    # bleibt dann False, der Treuezähler wird nicht erneut erhöht.
+    update_ergebnis = conn.execute(
+        "UPDATE bestellungen SET status = 'fertig' WHERE id = ? AND status != 'fertig'",
+        (order_id,),
+    )
+    neu_uebergegangen = update_ergebnis.rowcount > 0
+    kunde_id = row["kunde_id"]
     conn.commit()
     conn.close()
+
+    # Treuezähler zählt nur beim echten Erst-Übergang (rowcount-Guard oben) und
+    # nur für Bestellungen mit Kundenkonto - alte Gastbestellungen (kunde_id IS
+    # NULL, vor Schritt 5) haben kein Konto, das zählen könnte.
+    # treue_ereignis_eintragen() hat zusätzlich noch die UNIQUE-Constraint auf
+    # treue_ereignisse.order_id als zweite, unabhängige Absicherung.
+    if neu_uebergegangen and kunde_id is not None:
+        treue_ereignis_eintragen(order_id, kunde_id)
+
     return {"status": "ok"}
 
 
@@ -1698,7 +2164,11 @@ def auth_login(eingabe: KontoLogin, response: Response):
     zu_pruefender_hash = kunde["passwort_hash"] if kunde is not None else DUMMY_PASSWORT_HASH
     passwort_korrekt = bcrypt.checkpw(passwort.encode("utf-8"), zu_pruefender_hash.encode("utf-8"))
 
-    if kunde is None or not passwort_korrekt:
+    # Ein gelöschtes Konto (siehe konto_account_loeschen()) hat ohnehin schon eine
+    # anonymisierte E-Mail-Adresse, würde also normalerweise gar nicht mehr über
+    # "email" gefunden - dieser Check ist nur eine zusätzliche Absicherung und
+    # verrät bewusst nichts anderes als "falsche Zugangsdaten".
+    if kunde is None or not passwort_korrekt or kunde["geloescht_um"]:
         conn.close()
         # Bewusst dieselbe Fehlermeldung für "E-Mail unbekannt" und "Passwort falsch" -
         # unterscheidbare Meldungen würden verraten, welche E-Mail-Adressen registriert sind.
@@ -1748,7 +2218,14 @@ def auth_login(eingabe: KontoLogin, response: Response):
         "vorname": kunde["vorname"],
         "nachname": kunde["nachname"],
         "email": kunde["email"],
+        "telefon": kunde["telefon"],
         "email_verifiziert": bool(kunde["email_verifiziert"]),
+        # Rein informativ fürs Frontend (Live-Vorschau im Warenkorb) - die
+        # eigentliche Berechtigungsprüfung/Berechnung/Reservierung passiert
+        # ausschließlich serverseitig in berechne_bestellung(), niemals anhand
+        # dieser Felder. Ersetzt das bisherige 'neukundenrabatt_verfuegbar'.
+        "treue_zaehler": kunde["treue_zaehler"],
+        "treue_bonus_frei": treue_bonus_aktuell_frei(kunde),
     }
 
 
@@ -1759,7 +2236,10 @@ def auth_me(kunde: sqlite3.Row = Depends(pruefe_kunden_login)):
         "vorname": kunde["vorname"],
         "nachname": kunde["nachname"],
         "email": kunde["email"],
+        "telefon": kunde["telefon"],
         "email_verifiziert": bool(kunde["email_verifiziert"]),
+        "treue_zaehler": kunde["treue_zaehler"],
+        "treue_bonus_frei": treue_bonus_aktuell_frei(kunde),
     }
 
 
@@ -1775,6 +2255,335 @@ def auth_logout(request: Request, response: Response):
         conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
         conn.commit()
         conn.close()
+
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    return {"status": "ok"}
+
+
+# ===== KUNDENKONTO: AUSGEBAUTER KONTOBEREICH =====
+# Übersicht, Meine Bestellungen, Treue & Rabatte, Persönliche Daten,
+# Lieferadressen, Sicherheit, Einstellungen. Jeder Endpunkt hier ist
+# ausschließlich über pruefe_kunden_login() abgesichert und bestimmt kunde_id
+# ausschließlich aus der geprüften Session - niemals aus einem vom Client
+# mitgeschickten Feld. "Treue & Rabatte" braucht keinen eigenen Endpunkt: die
+# Zahlen (treue_zaehler, treue_bonus_frei) kommen unverändert aus /auth/me,
+# die Konstanten (ONLINE_RABATT_PROZENT, TREUE_BONUS_PROZENT, TREUE_ZYKLUS)
+# existieren im Frontend bereits seit der Warenkorb-Vorschau - es wird hier
+# keine zweite Treuelogik gebaut, nur dieselben Werte im Kontobereich gezeigt.
+# Die eigentliche Rabatt-/Treue-BERECHNUNG (berechne_bestellung(),
+# treue_bonus_reservieren(), treue_ereignis_eintragen() usw.) wird von diesem
+# Abschnitt nicht berührt.
+
+
+class ProfilAktualisierung(BaseModel):
+    vorname: str
+    nachname: str
+    telefon: Optional[str] = ""
+
+
+class AdresseEingabe(BaseModel):
+    strasse: str
+    hausnummer: str
+    plz: str
+    ort: str
+    zusatz: Optional[str] = ""
+
+
+class PasswortAenderung(BaseModel):
+    aktuelles_passwort: str
+    neues_passwort: str
+    neues_passwort_wiederholen: str
+
+
+class KontoLoeschung(BaseModel):
+    passwort: str
+
+
+TELEFON_REGEX = re.compile(r"^[0-9+\-/()\s]{0,30}$")
+
+
+def bestellung_fuer_konto_darstellen(row: sqlite3.Row) -> dict:
+    """Formt eine bestellungen-Zeile für die Anzeige im Kundenkonto auf -
+    ausschließlich aus bereits serverseitig berechneten/gespeicherten Feldern
+    (artikel_json, gesamt, online_rabatt_betrag, treue_rabatt_betrag, rabatt_typ).
+    Es wird hier nichts neu berechnet, nur dargestellt."""
+    return {
+        "order_id": row["id"],
+        "erstellt_um": row["erstellt_um"],
+        "status": row["status"],
+        "bestellart": row["bestellart"],
+        "zahlung": row["zahlung"],
+        "artikel": json.loads(row["artikel_json"]),
+        "gesamt": row["gesamt"],
+        "rabatt_typ": row["rabatt_typ"],
+        "rabatt_betrag": row["rabatt_betrag"],
+        "online_rabatt_betrag": row["online_rabatt_betrag"],
+        "treue_rabatt_betrag": row["treue_rabatt_betrag"],
+        "eta_minuten": row["eta_minuten"],
+    }
+
+
+# ===== ÜBERSICHT + MEINE BESTELLUNGEN =====
+@app.get("/konto/bestellungen")
+def konto_bestellungen(kunde: sqlite3.Row = Depends(pruefe_kunden_login)):
+    # kunde_id kommt ausschließlich aus der geprüften Session - ein Kunde kann
+    # auf diesem Weg niemals Bestellungen eines anderen Kontos sehen.
+    # 'warte_auf_zahlung' wird bewusst ausgeblendet: das sind unbezahlte/
+    # abgebrochene Stripe-Checkout-Versuche, keine tatsächlich aufgegebenen
+    # Bestellungen (siehe auch dashboard_bestellungen(), das dieselben Zeilen
+    # aus demselben Grund nie im Küchen-Dashboard zeigt).
+    conn = get_db()
+    rows = conn.execute(
+        """SELECT * FROM bestellungen
+           WHERE kunde_id = ? AND status != 'warte_auf_zahlung'
+           ORDER BY erstellt_um DESC""",
+        (kunde["id"],),
+    ).fetchall()
+    conn.close()
+    return [bestellung_fuer_konto_darstellen(r) for r in rows]
+
+
+# ===== PERSÖNLICHE DATEN =====
+@app.post("/konto/profil")
+def konto_profil_aktualisieren(eingabe: ProfilAktualisierung, kunde: sqlite3.Row = Depends(pruefe_kunden_login)):
+    # E-Mail ist hier bewusst NICHT änderbar (siehe Projektvorgabe) - der
+    # bestehende Verifikationsflow ist auf "Registrierung" zugeschnitten und
+    # wird für eine spätere E-Mail-Änderung nicht einfach wiederverwendet, ohne
+    # ihn eigens dafür zu prüfen/anzupassen. Das Frontend zeigt das E-Mail-Feld
+    # deshalb als nicht editierbar mit Hinweistext an.
+    vorname = (eingabe.vorname or "").strip()
+    nachname = (eingabe.nachname or "").strip()
+    telefon = (eingabe.telefon or "").strip()
+
+    if not vorname:
+        raise HTTPException(status_code=400, detail="Bitte gib einen Vornamen an.")
+    if not nachname:
+        raise HTTPException(status_code=400, detail="Bitte gib einen Nachnamen an.")
+    if not TELEFON_REGEX.match(telefon):
+        raise HTTPException(status_code=400, detail="Bitte gib eine gültige Telefonnummer an.")
+
+    conn = get_db()
+    conn.execute(
+        "UPDATE kunden SET vorname = ?, nachname = ?, telefon = ? WHERE id = ?",
+        (vorname, nachname, telefon, kunde["id"]),
+    )
+    conn.commit()
+    conn.close()
+    return {"status": "ok", "vorname": vorname, "nachname": nachname, "telefon": telefon}
+
+
+# ===== LIEFERADRESSEN =====
+# Reine Verwaltung/Anzeige im Kundenkonto - wird aktuell an keiner Stelle vom
+# Bestellablauf (/bestellen, /checkout-session, liefergebiet_bestimmen())
+# gelesen. Die bestehende Adressvalidierung/Liefergebiet-Logik beim
+# tatsächlichen Bestellen bleibt dadurch vollständig unverändert.
+def adresse_fuer_darstellung(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "strasse": row["strasse"],
+        "hausnummer": row["hausnummer"],
+        "plz": row["plz"],
+        "ort": row["ort"],
+        "zusatz": row["zusatz"],
+        "ist_standard": bool(row["ist_standard"]),
+    }
+
+
+def adresse_eingabe_pruefen(eingabe: AdresseEingabe) -> tuple:
+    strasse = (eingabe.strasse or "").strip()
+    hausnummer = (eingabe.hausnummer or "").strip()
+    plz = (eingabe.plz or "").strip()
+    ort = (eingabe.ort or "").strip()
+    zusatz = (eingabe.zusatz or "").strip()
+    if not strasse:
+        raise HTTPException(status_code=400, detail="Bitte gib eine Straße an.")
+    if not hausnummer:
+        raise HTTPException(status_code=400, detail="Bitte gib eine Hausnummer an.")
+    if not plz:
+        raise HTTPException(status_code=400, detail="Bitte gib eine Postleitzahl an.")
+    if not ort:
+        raise HTTPException(status_code=400, detail="Bitte gib einen Ort an.")
+    return strasse, hausnummer, plz, ort, zusatz
+
+
+@app.get("/konto/adressen")
+def konto_adressen_auflisten(kunde: sqlite3.Row = Depends(pruefe_kunden_login)):
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM kunden_adressen WHERE kunde_id = ? ORDER BY ist_standard DESC, erstellt_um ASC",
+        (kunde["id"],),
+    ).fetchall()
+    conn.close()
+    return [adresse_fuer_darstellung(r) for r in rows]
+
+
+@app.post("/konto/adressen")
+def konto_adresse_anlegen(eingabe: AdresseEingabe, kunde: sqlite3.Row = Depends(pruefe_kunden_login)):
+    strasse, hausnummer, plz, ort, zusatz = adresse_eingabe_pruefen(eingabe)
+
+    conn = get_db()
+    # Die erste gespeicherte Adresse eines Kunden wird komfortabel automatisch
+    # zur Standardadresse - danach muss das bewusst über "Als Standard setzen"
+    # geändert werden.
+    anzahl_vorhanden = conn.execute(
+        "SELECT COUNT(*) c FROM kunden_adressen WHERE kunde_id = ?", (kunde["id"],)
+    ).fetchone()["c"]
+    ist_erste = anzahl_vorhanden == 0
+
+    cur = conn.execute(
+        """INSERT INTO kunden_adressen (kunde_id, strasse, hausnummer, plz, ort, zusatz, ist_standard, erstellt_um)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (kunde["id"], strasse, hausnummer, plz, ort, zusatz, 1 if ist_erste else 0, jetzt_iso()),
+    )
+    conn.commit()
+    neue_id = cur.lastrowid
+    zeile = conn.execute("SELECT * FROM kunden_adressen WHERE id = ?", (neue_id,)).fetchone()
+    conn.close()
+    return adresse_fuer_darstellung(zeile)
+
+
+def konto_adresse_laden_oder_404(adresse_id: int, kunde_id: int, conn) -> sqlite3.Row:
+    """Lädt eine Adresse NUR, wenn sie dem aktuell eingeloggten Kunden gehört -
+    jeder andere Fall (nicht vorhanden ODER fremdes Konto) liefert bewusst
+    identisch 404, damit nicht einmal verraten wird, ob die ID überhaupt
+    existiert."""
+    zeile = conn.execute(
+        "SELECT * FROM kunden_adressen WHERE id = ? AND kunde_id = ?", (adresse_id, kunde_id)
+    ).fetchone()
+    if zeile is None:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Adresse nicht gefunden.")
+    return zeile
+
+
+@app.post("/konto/adressen/{adresse_id}/aktualisieren")
+def konto_adresse_aktualisieren(adresse_id: int, eingabe: AdresseEingabe, kunde: sqlite3.Row = Depends(pruefe_kunden_login)):
+    strasse, hausnummer, plz, ort, zusatz = adresse_eingabe_pruefen(eingabe)
+    conn = get_db()
+    konto_adresse_laden_oder_404(adresse_id, kunde["id"], conn)
+    conn.execute(
+        "UPDATE kunden_adressen SET strasse = ?, hausnummer = ?, plz = ?, ort = ?, zusatz = ? WHERE id = ?",
+        (strasse, hausnummer, plz, ort, zusatz, adresse_id),
+    )
+    conn.commit()
+    zeile = conn.execute("SELECT * FROM kunden_adressen WHERE id = ?", (adresse_id,)).fetchone()
+    conn.close()
+    return adresse_fuer_darstellung(zeile)
+
+
+@app.post("/konto/adressen/{adresse_id}/loeschen")
+def konto_adresse_loeschen(adresse_id: int, kunde: sqlite3.Row = Depends(pruefe_kunden_login)):
+    conn = get_db()
+    zeile = konto_adresse_laden_oder_404(adresse_id, kunde["id"], conn)
+    war_standard = bool(zeile["ist_standard"])
+    conn.execute("DELETE FROM kunden_adressen WHERE id = ?", (adresse_id,))
+    if war_standard:
+        # Falls noch weitere Adressen übrig sind, wird komfortabel automatisch
+        # eine davon neue Standardadresse - ein Kunde mit gespeicherten Adressen
+        # soll nie "ganz ohne Standard" dastehen, ohne das selbst verursacht zu
+        # haben.
+        naechste = conn.execute(
+            "SELECT id FROM kunden_adressen WHERE kunde_id = ? ORDER BY erstellt_um ASC LIMIT 1",
+            (kunde["id"],),
+        ).fetchone()
+        if naechste is not None:
+            conn.execute("UPDATE kunden_adressen SET ist_standard = 1 WHERE id = ?", (naechste["id"],))
+    conn.commit()
+    conn.close()
+    return {"status": "ok"}
+
+
+@app.post("/konto/adressen/{adresse_id}/standard")
+def konto_adresse_als_standard(adresse_id: int, kunde: sqlite3.Row = Depends(pruefe_kunden_login)):
+    conn = get_db()
+    konto_adresse_laden_oder_404(adresse_id, kunde["id"], conn)
+    # Erst alle Adressen dieses Kunden auf "nicht Standard" setzen, dann genau
+    # diese eine auf Standard - so ist pro Kunde maximal eine Standardadresse
+    # vorhanden, ohne dass dafür eine eigene UNIQUE-Constraint nötig wäre.
+    conn.execute("UPDATE kunden_adressen SET ist_standard = 0 WHERE kunde_id = ?", (kunde["id"],))
+    conn.execute("UPDATE kunden_adressen SET ist_standard = 1 WHERE id = ?", (adresse_id,))
+    conn.commit()
+    conn.close()
+    return {"status": "ok"}
+
+
+# ===== SICHERHEIT =====
+@app.post("/konto/passwort")
+def konto_passwort_aendern(eingabe: PasswortAenderung, response: Response, kunde: sqlite3.Row = Depends(pruefe_kunden_login)):
+    aktuelles_passwort = eingabe.aktuelles_passwort or ""
+    neues_passwort = eingabe.neues_passwort or ""
+    neues_passwort_wiederholen = eingabe.neues_passwort_wiederholen or ""
+
+    if not bcrypt.checkpw(aktuelles_passwort.encode("utf-8"), kunde["passwort_hash"].encode("utf-8")):
+        raise HTTPException(status_code=400, detail="Das aktuelle Passwort ist nicht korrekt.")
+    # Dieselbe Mindestregel wie bei der Registrierung (auth_register) - keine
+    # zweite, abweichende Passwortregel.
+    if len(neues_passwort) < 8:
+        raise HTTPException(status_code=400, detail="Das neue Passwort muss mindestens 8 Zeichen lang sein.")
+    if neues_passwort != neues_passwort_wiederholen:
+        raise HTTPException(status_code=400, detail="Die neuen Passwörter stimmen nicht überein.")
+
+    neuer_hash = bcrypt.hashpw(neues_passwort.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+    conn = get_db()
+    conn.execute("UPDATE kunden SET passwort_hash = ? WHERE id = ?", (neuer_hash, kunde["id"]))
+    # Sinnvoller Umgang mit bestehenden Sessions: nach einer Passwortänderung
+    # werden ALLE Sessions dieses Kunden beendet (auch die aktuell benutzte) -
+    # keine Ausnahme "die eigene bleibt aktiv", das wäre eine unsichere
+    # Abkürzung, falls das alte Passwort einem Angreifer bereits bekannt war.
+    # Der Kunde muss sich danach einmal neu anmelden, überall.
+    conn.execute("DELETE FROM sessions WHERE kunde_id = ?", (kunde["id"],))
+    conn.commit()
+    conn.close()
+
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    return {"status": "ok"}
+
+
+@app.post("/konto/sessions/andere-abmelden")
+def konto_andere_sessions_abmelden(request: Request, kunde: sqlite3.Row = Depends(pruefe_kunden_login)):
+    # Meldet gezielt alle ANDEREN Sitzungen dieses Kontos ab (z. B. ein
+    # vergessenes Gerät) - die aktuell benutzte Session (dieses Cookie) bleibt
+    # bewusst erhalten, der Kunde muss sich hier also nicht selbst neu anmelden.
+    aktueller_token = request.cookies.get(SESSION_COOKIE_NAME)
+    conn = get_db()
+    conn.execute(
+        "DELETE FROM sessions WHERE kunde_id = ? AND token != ?",
+        (kunde["id"], aktueller_token or ""),
+    )
+    conn.commit()
+    conn.close()
+    return {"status": "ok"}
+
+
+# ===== EINSTELLUNGEN: KONTO LÖSCHEN =====
+@app.post("/konto/account/loeschen")
+def konto_account_loeschen(eingabe: KontoLoeschung, response: Response, kunde: sqlite3.Row = Depends(pruefe_kunden_login)):
+    """Löscht das Konto durch ANONYMISIEREN, nicht durch physisches Entfernen der
+    kunden-Zeile: bestellungen/treue_ereignisse/rabatt_reservierungen verweisen
+    über kunde_id auf diese Zeile und sind abrechnungs-/buchhaltungsrelevante
+    Datensätze, die dadurch nicht verwaist oder verloren gehen. Bereits
+    bestehende Bestellungen behalten ihre damaligen name/telefon/email-Angaben
+    unverändert (historische Momentaufnahme zum Zeitpunkt der Bestellung) -
+    diese Funktion ändert ausschließlich die kunden-Zeile selbst."""
+    if not bcrypt.checkpw((eingabe.passwort or "").encode("utf-8"), kunde["passwort_hash"].encode("utf-8")):
+        raise HTTPException(status_code=400, detail="Das Passwort ist nicht korrekt.")
+
+    anonyme_email = f"geloescht+{kunde['id']}+{secrets.token_hex(6)}@geloescht.invalid"
+    unbrauchbarer_hash = bcrypt.hashpw(secrets.token_urlsafe(32).encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+    conn = get_db()
+    conn.execute(
+        """UPDATE kunden
+           SET vorname = 'Gelöschtes Konto', nachname = '', email = ?, telefon = '',
+               passwort_hash = ?, geloescht_um = ?
+           WHERE id = ?""",
+        (anonyme_email, unbrauchbarer_hash, jetzt_iso(), kunde["id"]),
+    )
+    conn.execute("DELETE FROM sessions WHERE kunde_id = ?", (kunde["id"],))
+    conn.execute("DELETE FROM kunden_adressen WHERE kunde_id = ?", (kunde["id"],))
+    conn.commit()
+    conn.close()
 
     response.delete_cookie(SESSION_COOKIE_NAME, path="/")
     return {"status": "ok"}

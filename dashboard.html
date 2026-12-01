@@ -310,6 +310,17 @@
     #druck-bereich { display: none; }
 
     @media print {
+      /* Korrektur: Die bisherige "visibility:hidden"-Technik allein blendet
+         Website-Elemente (Dashboard-Karten, Debug-Panel, Login-Bereich) nur
+         UNSICHTBAR aus, lässt deren Höhe im Seitenlayout aber bestehen - bei
+         mehreren offenen Bestellkarten entstand dadurch nach dem eigentlichen
+         Zettel zusätzlich 1-3 komplett leere Druckseiten (geprüft mit
+         Chromium-Druckausgabe). display:none entfernt diese Elemente
+         vollständig aus dem Seitenfluss, sodass nur noch der Zettel selbst
+         eine Seite beansprucht. */
+      #debug-panel, #login-bereich, #audioFreigabeBanner, #dashboard-bereich {
+        display: none !important;
+      }
       body * { visibility: hidden; }
       #druck-bereich, #druck-bereich * { visibility: visible; }
       #druck-bereich {
@@ -341,6 +352,13 @@
       #druck-zettel .druck-zeile { display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 4px; }
       #druck-zettel .druck-extra { display: flex; justify-content: space-between; font-size: 12px; color: #333; padding-left: 20px; margin-bottom: 2px; }
       #druck-zettel .druck-label { font-size: 11px; color: #555; text-transform: uppercase; letter-spacing: 0.03em; }
+      /* Lieferkosten-Zeile: wird (wie auf dem Dashboard-Bildschirm) über die
+         allgemeine .liefer-zeile-Klasse eingefügt. Ohne diese Regel würde sie
+         auf dem Zettel in blassem Grau statt wie alle anderen Zeilen in
+         kräftigem Schwarz erscheinen - hier an die Zettel-Schrift angepasst. */
+      #druck-zettel .liefer-zeile { display: flex; justify-content: space-between; font-size: 14px; color: #000; margin-top: 0; margin-bottom: 4px; }
+      #druck-zettel .druck-rabatt { display: flex; justify-content: space-between; font-size: 13px; color: #1a7a1a; margin-bottom: 4px; }
+      #druck-zettel .druck-zwischensumme { display: flex; justify-content: space-between; font-size: 13px; color: #444; margin-top: 4px; padding-top: 6px; border-top: 1px dashed #999; }
       #druck-zettel .druck-eta {
         margin-top: 14px;
         border: 2px solid #000;
@@ -351,6 +369,17 @@
         font-weight: 700;
       }
       #druck-zettel .druck-summe { font-size: 16px; font-weight: 700; margin-top: 8px; }
+      #druck-zettel .druck-bezahlt-hinweis {
+        margin-top: 6px;
+        text-align: center;
+        font-size: 12px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        border: 1px solid #000;
+        border-radius: 4px;
+        padding: 4px;
+      }
     }
 
     /* ===== TEMPORÄRE DEBUG-ANZEIGE (Bestellalarm) =====
@@ -369,6 +398,23 @@
     }
     #debug-panel .debug-label { color: #e8b44a; font-weight: 700; margin-right: 4px; }
     #debug-panel .debug-trenner { color: #555; margin: 0 10px; }
+
+    /* ===== Hinweis-Banner: Bestellalarm manuell aktivieren (nur sichtbar
+       nach automatischem Wieder-Einloggen ohne frischen Anmelden-Klick) ===== */
+    #audioFreigabeBanner {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      background: #e8b44a;
+      color: #1a1a1a;
+      font-weight: 700;
+      font-size: 14px;
+      padding: 10px 14px;
+      cursor: pointer;
+      text-align: center;
+    }
+    #audioFreigabeBanner:hover { background: #f0c468; }
 
     /* ===== TEMPORÄR (Zusatz zur Ursachenfindung): Lebenszyklus-Protokoll,
        zeigt Skript-Starts/Reloads und Browser-Events - rein zur Diagnose,
@@ -420,6 +466,18 @@
     <input type="text" id="login-user" placeholder="Benutzername">
     <input type="password" id="login-pass" placeholder="Passwort">
     <button onclick="einloggen()">Anmelden</button>
+  </div>
+
+  <!-- Wird NUR gezeigt, wenn die Sitzung ohne frischen Klick auf "Anmelden"
+       zustande kam (automatisches Wieder-Einloggen über sessionStorage, siehe
+       Skriptende) - in diesem Fall ist der Bestellalarm bislang unscharf,
+       weil der Browser für die Audiofreigabe eine echte, eigene Nutzeraktion
+       auf DIESEM Seitenaufruf verlangt. Macht genau diese nötige Aktion sofort
+       sichtbar/greifbar, statt stillschweigend auf einen zufälligen Klick zu
+       warten (siehe alarmJetztAktivieren() im Script). -->
+  <div id="audioFreigabeBanner" style="display:none;" onclick="alarmJetztAktivieren()">
+    <i data-feather="bell"></i>
+    <span>Bestellalarm für diese Sitzung aktivieren – hier einmal klicken</span>
   </div>
 
   <div id="dashboard-bereich" style="display:none;">
@@ -675,13 +733,15 @@ function alarmStatusAktualisieren() {
   }
 }
 
-function einloggen() {
-  // Der Anmelden-Klick ist die ohnehin nötige Nutzeraktion: mit ihr wird der
-  // AudioContext freigeschaltet und der Bestellalarm für die komplette
-  // laufende Dashboard-Sitzung aktiviert - kein separater Aktivierungsknopf
-  // mehr nötig. Muss synchron im gleichen Klick-Handler passieren, sonst
-  // blockieren Browser die Audiofreischaltung.
-  //
+// Zentrale Stelle, die den Bestellalarm für die laufende Tab-Sitzung endgültig
+// "scharf" macht: setzt alarmAktiviert, schaltet den AudioContext synchron
+// innerhalb der aktuellen Nutzeraktion frei und blendet den Hinweis-Banner
+// (falls gerade sichtbar) wieder aus. Muss IMMER synchron innerhalb eines
+// echten Klick-Handlers aufgerufen werden, sonst blockieren Browser die
+// Audiofreischaltung - das gilt für alle drei Aufrufer unten (frischer
+// Anmelden-Klick, Klick-Sicherheitsnetz, Klick auf den Banner selbst).
+function alarmJetztAktivieren() {
+  const bereitsAktiv = alarmAktiviert;
   // Reihenfolge bewusst so: alarmAktiviert wird ZUERST gesetzt, erst danach
   // audioFreischalten() aufgerufen. So bleibt der Alarm auch dann korrekt
   // "scharf", falls die Audio-Freischaltung selbst aus irgendeinem Grund
@@ -689,6 +749,17 @@ function einloggen() {
   // ohnehin erneut ein resume() (siehe dort).
   alarmAktiviert = true;
   audioFreischalten();
+  const banner = document.getElementById("audioFreigabeBanner");
+  if (banner) banner.style.display = "none";
+  if (!bereitsAktiv) alarmStatusAktualisieren();
+}
+
+function einloggen() {
+  // Der Anmelden-Klick ist die ohnehin nötige Nutzeraktion: mit ihr wird der
+  // AudioContext freigeschaltet und der Bestellalarm für die komplette
+  // laufende Dashboard-Sitzung aktiviert - kein separater Aktivierungsknopf
+  // mehr nötig.
+  alarmJetztAktivieren();
   const user = document.getElementById("login-user").value;
   const pass = document.getElementById("login-pass").value;
   authHeader = "Basic " + btoa(user + ":" + pass);
@@ -712,14 +783,9 @@ function ausloggen() {
 // Jeder Klick irgendwo im Dashboard ist eine echte, vom Browser akzeptierte
 // Nutzeraktion, also nutzen wir den allerersten Klick nach dem Laden als
 // nachträgliche Freischaltung - ganz ohne separaten Aktivierungsknopf. War
-// bereits über einloggen() aktiviert, passiert hier einfach nichts Neues.
-document.addEventListener("click", function () {
-  audioFreischalten();
-  if (!alarmAktiviert) {
-    alarmAktiviert = true;
-    alarmStatusAktualisieren();
-  }
-});
+// bereits über einloggen() (oder den Banner) aktiviert, passiert hier einfach
+// nichts Neues (alarmJetztAktivieren() ist idempotent).
+document.addEventListener("click", alarmJetztAktivieren);
 
 async function ladeBestellungen(istLoginVersuch) {
   if (!authHeader) return;
@@ -762,6 +828,10 @@ async function ladeBestellungen(istLoginVersuch) {
 
 function formatiereZeit(iso) {
   return new Date(iso).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatiereDatum(iso) {
+  return new Date(iso).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 
 function vorXMinuten(iso) {
@@ -946,10 +1016,23 @@ function renderZubereitungsKarte(b) {
   `;
 }
 
+// Schutz gegen versehentliches Doppeldrucken: ein Doppelklick/Doppeltipp auf
+// denselben oder einen anderen Zeit-Button derselben Karte (z. B. weil die
+// Liste erst beim nächsten 10s-Poll oder nach Abschluss von
+// etaAmServerSetzen() neu gezeichnet wird) würde sonst zweimal
+// druckeBestellung() auslösen. Die Sperre gilt nur für wenige Sekunden pro
+// Bestellung, damit ein echter erneuter Versuch (z. B. nach einem
+// fehlgeschlagenen Speichern der ETA) weiterhin möglich bleibt.
+const kuerzlichAngenommen = new Set();
+
 // Klick auf eine Zeit = zentrale Annahmeaktion: Zettel sofort drucken (synchron,
 // damit der Browser den Druckdialog als direkte Nutzeraktion zulässt) und
 // parallel die Zeit am Server hinterlegen, damit der Kunde sie sieht.
 function zeitAuswaehlen(orderId, minuten) {
+  if (kuerzlichAngenommen.has(orderId)) return;
+  kuerzlichAngenommen.add(orderId);
+  setTimeout(() => kuerzlichAngenommen.delete(orderId), 4000);
+
   const bestellung = letzteBestellungen.find(b => b.order_id === orderId);
   if (bestellung) {
     druckeBestellung(bestellung, minuten);
@@ -1036,21 +1119,44 @@ function druckeBestellung(b, etaMinuten) {
   const jetzt = new Date();
   const fertigUm = new Date(jetzt.getTime() + etaMinuten * 60000);
   const istAbholung = b.bestellart === "abholung";
+  const istOnlineBezahlt = b.zahlung !== 'bar';
+
+  // Online-Rabatt/Treuebonus (siehe /dashboard/api/bestellungen) nur zur
+  // Anzeige - b.gesamt bleibt unverändert die bereits rabattierte, serverseitig
+  // berechnete Endsumme. Die Zwischensumme wird rein für die Anzeige aus
+  // Endsumme + Rabattbeträgen zurückgerechnet, damit die einzelnen Artikel-
+  // zeilen + Lieferkosten auf dem Zettel wieder mit der ausgewiesenen Summe
+  // zusammenpassen (sonst würde "Gesamt" niedriger wirken als die Summe der
+  // Artikelzeilen, ohne dass der Grund dafür erkennbar ist).
+  const onlineRabatt = b.online_rabatt_betrag || 0;
+  const treueRabatt = b.treue_rabatt_betrag || 0;
+  const gesamtRabatt = onlineRabatt + treueRabatt;
+  let rabattHtml = '';
+  if (gesamtRabatt > 0) {
+    const zwischensumme = b.gesamt + gesamtRabatt;
+    rabattHtml = `
+      <div class="druck-zwischensumme"><span>Zwischensumme</span><span>${euro(zwischensumme)}</span></div>
+      ${onlineRabatt > 0 ? `<div class="druck-rabatt"><span>Online-Rabatt (10%)</span><span>−${euro(onlineRabatt)}</span></div>` : ''}
+      ${treueRabatt > 0 ? `<div class="druck-rabatt"><span>Treuebonus (10%)</span><span>−${euro(treueRabatt)}</span></div>` : ''}
+    `;
+  }
 
   document.getElementById("druck-zettel").innerHTML = `
     <h2>Pizzeria Pinocchio</h2>
     <div class="druck-bestellart">${istAbholung ? 'Abholung' : 'Lieferung'}</div>
-    <div class="druck-unterzeile">Bestellung #${b.order_id} &middot; gedruckt um ${formatiereZeit(jetzt.toISOString())} Uhr</div>
+    <div class="druck-unterzeile">Bestellung #${b.order_id}<br>Bestellt am ${formatiereDatum(b.erstellt_um)}, ${formatiereZeit(b.erstellt_um)} Uhr &middot; gedruckt um ${formatiereZeit(jetzt.toISOString())} Uhr</div>
     <div class="druck-trennlinie"></div>
     <div class="druck-label">Kunde</div>
-    <div class="druck-zeile"><span>${b.name}</span><span>${b.zahlung === 'bar' ? 'Barzahlung' : 'Online bezahlt'}</span></div>
+    <div class="druck-zeile"><span>${b.name}</span><span>${istOnlineBezahlt ? 'Online bezahlt' : 'Barzahlung'}</span></div>
     <div class="druck-zeile"><span>${b.telefon}</span><span></span></div>
     ${!istAbholung ? `<div class="druck-zeile"><span>${b.adresse}</span><span></span></div>` : ''}
     ${b.hinweis ? `<div class="druck-zeile"><span>Hinweis: ${b.hinweis}</span><span></span></div>` : ''}
     <div class="druck-trennlinie"></div>
     <div class="druck-label">Artikel</div>
     ${artikelHtml}
+    ${rabattHtml}
     <div class="druck-zeile druck-summe"><span>Gesamt</span><span>${euro(b.gesamt)}</span></div>
+    ${istOnlineBezahlt ? `<div class="druck-bezahlt-hinweis">Bereits online bezahlt – kein Geld kassieren</div>` : ''}
     <div class="druck-eta">${istAbholung ? 'Abholbereit' : 'Fertig'} in ca. ${etaMinuten} Min.<br><span style="font-weight:400; font-size:13px;">(ca. ${formatiereZeit(fertigUm.toISOString())} Uhr)</span></div>
   `;
 
@@ -1060,16 +1166,22 @@ function druckeBestellung(b, etaMinuten) {
 // Automatisch eingeloggt bleiben, solange der Tab offen ist. Hinweis: dieser
 // Pfad läuft OHNE frischen Klick auf "Anmelden", daher bleibt alarmAktiviert
 // hier bewusst false - ohne echte Nutzeraktion in diesem Seitenaufruf würde
-// der Browser eine automatische Audiofreischaltung ohnehin blockieren. Der
-// Bestellalarm bleibt in diesem Fall stumm, bis entweder neu eingeloggt wird
-// ODER (siehe Klick-Sicherheitsnetz weiter oben) die Bedienperson zum ersten
-// Mal irgendwo ins Dashboard klickt - je nachdem, was zuerst passiert.
+// der Browser eine automatische Audiofreischaltung ohnehin blockieren (das
+// war die Ursache dafür, dass eine Bestellung ankam, ohne dass der Alarm
+// ertönte - erst ein zufälliger späterer Klick irgendwo auf der Seite schaltete
+// den Alarm nachträglich frei, siehe Klick-Sicherheitsnetz oben). Damit diese
+// nötige Nutzeraktion nicht dem Zufall überlassen bleibt, sondern sofort
+// sichtbar/greifbar ist, wird hier zusätzlich der Hinweis-Banner eingeblendet
+// - verschwindet automatisch beim ersten Klick (egal ob auf den Banner selbst
+// oder irgendwo sonst im Dashboard, siehe alarmJetztAktivieren()).
 aktualisiereTonKnopf();
 symbolePlatzieren();
 const gespeicherteAuth = sessionStorage.getItem("dashboardAuth");
 if (gespeicherteAuth) {
   authHeader = gespeicherteAuth;
   ladeBestellungen(false);
+  const banner = document.getElementById("audioFreigabeBanner");
+  if (banner) banner.style.display = "flex";
 }
 
 setInterval(() => ladeBestellungen(false), 10000);

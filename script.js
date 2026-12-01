@@ -14,6 +14,12 @@ function bestellartGeaendert() {
   if (adresseGruppe) adresseGruppe.style.display = istAbholung ? 'none' : '';
   if (lieferkostenZeile) lieferkostenZeile.style.display = istAbholung ? 'none' : '';
 
+  // Reine Komfortfunktion (siehe checkoutAdressePrefillVersuchen() weiter unten):
+  // beim (erneuten) Wechsel zu Lieferung die gespeicherte Standardadresse
+  // vorschlagen, sofern das Feld noch leer ist oder nur unseren eigenen letzten
+  // Vorschlag enthält - eine zwischenzeitliche manuelle Eingabe bleibt unangetastet.
+  if (!istAbholung) checkoutAdressePrefillVersuchen();
+
   neuRendern();
 }
 
@@ -25,6 +31,104 @@ const LIEFERZONEN = {
   olfen:     { kosten: 1.0, mindest: 20.0 },
   erweitert: { kosten: 2.5, mindest: 35.0 },
 };
+
+// ===== ONLINE-RABATT + TREUEBONUS - REINE VORSCHAU =====
+// Spiegelt main.py (ONLINE_RABATT_PROZENT, TREUE_BONUS_PROZENT, TREUE_ZYKLUS,
+// ist_rabattfaehiges_gericht()) für eine korrekte Live-Anzeige im Warenkorb,
+// BEVOR die Bestellung abgeschickt wird. Maßgeblich und alleinige Quelle der
+// Wahrheit bleibt immer die serverseitige Berechnung in berechne_bestellung() -
+// stimmt diese Vorschau je nicht exakt mit der serverseitigen Antwort überein,
+// gilt ausschließlich der vom Server zurückgegebene Betrag. Insbesondere die
+// Treuebonus-Reservierung (inkl. "nur eine offene Bestellung gleichzeitig")
+// kann hier bewusst NUR anhand von treue_bonus_frei aus /auth/login bzw.
+// /auth/me angezeigt werden, nicht selbst nachgebildet werden.
+const ONLINE_RABATT_PROZENT = 0.10;
+const TREUE_BONUS_PROZENT = 0.10;
+const TREUE_ZYKLUS = 5;
+const NEUKUNDENRABATT_GETRAENKE_NAMEN = new Set([
+  "Coca Cola (1,0l)", "Coca Cola light (1,0l)", "Fanta Orange (1,0l)", "Sprite (1,0l)",
+  "Mineralwasser (0,75l)", "Vino Bianco (0,75l)", "Vino Rosso (0,75l)", "Vino Rose (0,75l)",
+  "Chianti (0,75l)", "Lambrusco (0,75l)",
+]);
+const NEUKUNDENRABATT_BEILAGEN_NAMEN = new Set(["Butter", "Soße", "Oliven", "Peperoni", "Schafskäse"]);
+
+function rundeCent(x) {
+  return Math.round((x + Number.EPSILON) * 100) / 100;
+}
+
+// Name bewusst unverändert gelassen (identisch zu main.py) - dieselbe Regel
+// entscheidet jetzt sowohl, was NICHT zum rabattfähigen Warenwert zählt
+// (aktuell ungenutzt, da der Online-Rabatt den vollen Warenwert erfasst), als
+// auch, ob ein Artikel als "echtes Gericht" für die Treuebonus-Qualifikation zählt.
+function istRabattfaehigesGericht(name) {
+  if (name === "Lieferkosten") return false;
+  if (name.startsWith("Extra")) return false;
+  if (NEUKUNDENRABATT_GETRAENKE_NAMEN.has(name)) return false;
+  if (NEUKUNDENRABATT_BEILAGEN_NAMEN.has(name)) return false;
+  return true;
+}
+
+// Baut dieselbe pro-Einheit-Artikelliste, die auch beim Absenden an
+// /bestellen bzw. /checkout-session geschickt wird (siehe dort) - einmal
+// definiert und an beiden Stellen verwendet, damit Vorschau und tatsächlich
+// gesendete Daten niemals auseinanderlaufen können.
+function baueArtikelVorschauListe() {
+  let liste = [];
+  Object.values(warenkorbDaten).forEach(item => {
+    for (let i = 0; i < item.menge; i++) {
+      liste.push({ name: item.name, preis: item.preis });
+      (item.extras || []).forEach(e => {
+        liste.push({ name: e.key, preis: e.preis });
+      });
+    }
+  });
+  return liste;
+}
+
+// Aktualisiert die "Online-Rabatt (−10%)"- und "Treuebonus (−10%)"-Zeilen im
+// Warenkorb sowie den Fortschrittshinweis ("Noch 1 Bestellung... "). Gibt den
+// aktuell angezeigten GESAMT-Rabattbetrag (online + ggf. Bonus) zurück, damit
+// aktualisierelieferkosten() ihn von der Gesamtsumme abziehen kann.
+function aktualisiereRabattVorschau() {
+  const onlineZeile = document.getElementById('onlineRabattZeile');
+  const onlineBetragEl = document.getElementById('onlineRabattBetragAnzeige');
+  const treueZeile = document.getElementById('treueBonusZeile');
+  const treueBetragEl = document.getElementById('treueBonusBetragAnzeige');
+  const hinweis = document.getElementById('treueHinweis');
+
+  const eingeloggt = !!aktuellerKunde;
+  const artikelListe = baueArtikelVorschauListe();
+  const warenwert = rundeCent(artikelListe.reduce((s, a) => s + a.preis, 0));
+  const enthaeltGericht = artikelListe.some(a => istRabattfaehigesGericht(a.name));
+
+  let onlineBetrag = 0;
+  let treueBetrag = 0;
+  if (eingeloggt && warenwert > 0) {
+    onlineBetrag = rundeCent(warenwert * ONLINE_RABATT_PROZENT);
+    // treue_bonus_frei (aus /auth/login bzw. /auth/me) heißt: der Kunde steht
+    // bei 4/5 (o.ä.) UND der Bonus-Slot ist gerade nicht durch eine andere
+    // offene Bestellung reserviert - exakt die Voraussetzung, unter der die
+    // KOMMENDE Bestellung serverseitig den Bonus bekäme.
+    if (enthaeltGericht && aktuellerKunde.treue_bonus_frei) {
+      treueBetrag = rundeCent(warenwert * TREUE_BONUS_PROZENT);
+    }
+  }
+
+  if (onlineZeile) onlineZeile.style.display = onlineBetrag > 0 ? 'flex' : 'none';
+  if (onlineBetragEl) onlineBetragEl.textContent = onlineBetrag.toFixed(2).replace('.', ',');
+  if (treueZeile) treueZeile.style.display = treueBetrag > 0 ? 'flex' : 'none';
+  if (treueBetragEl) treueBetragEl.textContent = treueBetrag.toFixed(2).replace('.', ',');
+
+  // Der Fortschrittshinweis wird nur gezeigt, wenn der Kunde kurz vor dem
+  // Bonus steht (treue_bonus_frei), aber der Warenkorb ihn gerade NICHT schon
+  // auslöst (noch kein Gericht drin, oder Warenkorb leer) - sobald die
+  // Bonus-Zeile selbst sichtbar ist, wäre der Hinweistext nur eine Doppelung.
+  if (hinweis) {
+    hinweis.style.display = (eingeloggt && aktuellerKunde.treue_bonus_frei && treueBetrag === 0) ? '' : 'none';
+  }
+
+  return rundeCent(onlineBetrag + treueBetrag);
+}
 
 // ===== ADRESSE AUTOCOMPLETE & LIEFERGEBIET ERKENNUNG =====
 const RESTAURANT_LAT = 51.7089;
@@ -95,22 +199,18 @@ function zeigeVorschlaege(results) {
   box.style.display = 'block';
 }
 
-function waehleAdresse(idx) {
-  const box = document.getElementById('adresse-vorschlaege');
-  const r = box._results && box._results[idx];
-  if (!r) return;
-
-  const input = document.getElementById('adresse');
+// Wertet ein einzelnes Nominatim-Ergebnis aus: bestimmt Entfernung/Liefergebiet
+// und setzt adresseGeoResult sowie die #lieferstatus-Anzeige entsprechend.
+// Gemeinsam verwendet von waehleAdresse() (manuelle Auswahl aus der
+// Vorschlagsliste) und checkoutAdresseAutoValidieren() weiter unten
+// (automatische Validierung der vorausgefüllten Standardadresse) - damit
+// Liefergebiet, Lieferkosten und Mindestbestellwert in beiden Fällen
+// garantiert über exakt dieselbe Logik bestimmt werden, ohne Duplikation.
+// Verändert absichtlich NICHT den Text von #adresse - das bleibt Sache der
+// jeweiligen Aufrufer.
+function geoErgebnisAuswerten(r) {
   const addr = r.address || {};
-  const strasseMitNr = addr.road
-    ? (addr.house_number ? `${addr.road} ${addr.house_number}` : addr.road)
-    : '';
   const ort = addr.city || addr.town || addr.village || addr.municipality || '';
-  const teile = [strasseMitNr, addr.postcode, ort].filter(Boolean);
-  input.value = teile.length > 0 ? teile.join(', ') : r.display_name;
-
-  box.style.display = 'none';
-
   const lat = parseFloat(r.lat);
   const lon = parseFloat(r.lon);
   const dist = haversineKm(RESTAURANT_LAT, RESTAURANT_LON, lat, lon);
@@ -135,6 +235,25 @@ function waehleAdresse(idx) {
   aktualisierelieferkosten();
 }
 
+function waehleAdresse(idx) {
+  const box = document.getElementById('adresse-vorschlaege');
+  const r = box._results && box._results[idx];
+  if (!r) return;
+
+  const input = document.getElementById('adresse');
+  const addr = r.address || {};
+  const strasseMitNr = addr.road
+    ? (addr.house_number ? `${addr.road} ${addr.house_number}` : addr.road)
+    : '';
+  const ort = addr.city || addr.town || addr.village || addr.municipality || '';
+  const teile = [strasseMitNr, addr.postcode, ort].filter(Boolean);
+  input.value = teile.length > 0 ? teile.join(', ') : r.display_name;
+
+  box.style.display = 'none';
+
+  geoErgebnisAuswerten(r);
+}
+
 // Vorschläge schließen bei Klick außerhalb
 document.addEventListener('click', function (e) {
   const box = document.getElementById('adresse-vorschlaege');
@@ -152,18 +271,23 @@ function aktualisierelieferkosten() {
   const gesamtEl = document.getElementById('summe-gesamt');
   const anzeige = document.getElementById('lieferkosten-anzeige');
 
+  // rabattBetrag zuerst ermitteln (aktualisiert dabei auch die Rabatt-Zeile und
+  // den Berechtigungshinweis) - Lieferkosten selbst werden NIE rabattiert,
+  // siehe berechne_bestellung() in main.py.
+  const rabattBetrag = aktualisiereRabattVorschau();
+
   if (bestellart === 'abholung') {
-    if (gesamtEl) gesamtEl.textContent = gesamt.toFixed(2).replace('.', ',');
+    if (gesamtEl) gesamtEl.textContent = rundeCent(gesamt - rabattBetrag).toFixed(2).replace('.', ',');
     return;
   }
 
   if (adresseGeoResult && adresseGeoResult.gebiet) {
     const { kosten } = LIEFERZONEN[adresseGeoResult.gebiet];
     if (anzeige) anzeige.textContent = kosten.toFixed(2).replace('.', ',') + ' €';
-    if (gesamtEl) gesamtEl.textContent = (gesamt + kosten).toFixed(2).replace('.', ',');
+    if (gesamtEl) gesamtEl.textContent = rundeCent(gesamt + kosten - rabattBetrag).toFixed(2).replace('.', ',');
   } else {
     if (anzeige) anzeige.textContent = 'wird anhand der Adresse berechnet';
-    if (gesamtEl) gesamtEl.textContent = gesamt.toFixed(2).replace('.', ',');
+    if (gesamtEl) gesamtEl.textContent = rundeCent(gesamt - rabattBetrag).toFixed(2).replace('.', ',');
   }
 }
 
@@ -454,15 +578,11 @@ async function abschicken() {
     return;
   }
 
-  let artikelListe = [];
-  Object.values(warenkorbDaten).forEach(item => {
-    for (let i = 0; i < item.menge; i++) {
-      artikelListe.push({ name: item.name, preis: item.preis });
-      (item.extras || []).forEach(e => {
-        artikelListe.push({ name: e.key, preis: e.preis });
-      });
-    }
-  });
+  // Dieselbe Funktion, die auch für die Live-Vorschau der Zwischensumme/des
+  // Online-Rabatts/Treuebonus verwendet wird (siehe baueArtikelVorschauListe
+  // weiter oben) - Vorschau und tatsächlich gesendete Daten sind damit garantiert
+  // identisch aufgebaut.
+  let artikelListe = baueArtikelVorschauListe();
 
   let bestellungsDaten;
 
@@ -1058,7 +1178,16 @@ function kontoResendCountdown(buttons) {
 }
 
 function setKontoStatus(kunde) {
+  const vorherigeKundeId = aktuellerKunde ? aktuellerKunde.kunde_id : null;
   aktuellerKunde = kunde || null;
+
+  // Wechselt der eingeloggte Kunde (oder wird abgemeldet), dürfen zwischenzeitlich
+  // geladene Bestellungen/Adressen eines ANDEREN Kunden niemals im Konto-App-Cache
+  // hängen bleiben - sonst könnte im selben Browser kurzzeitig der falsche Kunde
+  // seine Daten sehen, falls die Konto-App direkt danach erneut geöffnet wird.
+  if (!aktuellerKunde || aktuellerKunde.kunde_id !== vorherigeKundeId) {
+    kontoAppCacheZuruecksetzen();
+  }
 
   const aus = document.getElementById('nav-konto-aus');
   const an = document.getElementById('nav-konto-an');
@@ -1072,8 +1201,6 @@ function setKontoStatus(kunde) {
     anMobil.style.display = '';
     document.getElementById('nav-konto-vorname').textContent = aktuellerKunde.vorname;
     document.getElementById('nav-konto-vorname-mobil').textContent = aktuellerKunde.vorname;
-    document.getElementById('kontoPanelName').textContent = `${aktuellerKunde.vorname} ${aktuellerKunde.nachname}`;
-    document.getElementById('kontoPanelEmail').textContent = aktuellerKunde.email;
 
     // Bestellformular komfortabel vorbefüllen, sofern noch leer. Das ist reiner
     // Komfort - der Server überschreibt Name/E-Mail bei jeder Bestellung ohnehin
@@ -1083,12 +1210,23 @@ function setKontoStatus(kunde) {
     const emailFeld = document.getElementById('email');
     if (nameFeld && !nameFeld.value.trim()) nameFeld.value = `${aktuellerKunde.vorname} ${aktuellerKunde.nachname}`;
     if (emailFeld && !emailFeld.value.trim()) emailFeld.value = aktuellerKunde.email;
+
+    // Dieselbe Komfort-Vorbefüllung wie oben, jetzt für die gespeicherte
+    // Standard-Lieferadresse (siehe checkoutAdressePrefillVersuchen() weiter
+    // unten) - greift beim Login UND beim automatischen Wiederherstellen einer
+    // bestehenden Session nach einem Seiten-Reload.
+    checkoutAdressePrefillVersuchen();
   } else {
     aus.style.display = '';
     an.style.display = 'none';
     ausMobil.style.display = '';
     anMobil.style.display = 'none';
   }
+
+  // Online-Rabatt/Treuebonus-Hinweis/-Zeilen hängen vom Login-Status ab (siehe
+  // aktualisiereRabattVorschau) - bei jedem Login/Logout/Seitenladen neu
+  // berechnen, auch wenn der Warenkorb selbst unverändert ist.
+  aktualisierelieferkosten();
 }
 
 // Beim Laden der Seite prüfen, ob bereits eine gültige Session-Cookie besteht
@@ -1120,11 +1258,701 @@ async function kontoAbmelden() {
 
 function oeffneKontoPanel() {
   document.getElementById('kontoPanelModal').classList.add('aktiv');
+  kontoAppWechsleTab(kontoAppAktuellerTab || 'uebersicht');
 }
 
 function schliesseKontoPanel(event) {
   if (!event || event.target === document.getElementById("kontoPanelModal")) {
     document.getElementById("kontoPanelModal").classList.remove("aktiv");
+  }
+}
+
+// ===== KUNDENKONTO-APP: ausgebauter Kontobereich =====
+// Übersicht / Meine Bestellungen / Treue & Rabatte / Persönliche Daten /
+// Lieferadressen / Sicherheit / Einstellungen.
+//
+// Grundprinzip (wie beim Rest des Kundenkontos): hier wird NICHTS an Rabatt-
+// oder Treuelogik nachgebaut. Die einzigen Datenquellen sind /auth/me (schon
+// vorhanden, liefert treue_zaehler/treue_bonus_frei), /konto/bestellungen und
+// /konto/adressen. Dieses Modul zeigt diese Serverdaten nur an.
+
+let kontoAppAktuellerTab = 'uebersicht';
+let kontoBestellungenCache = null; // Array oder null (noch nicht geladen)
+let kontoAdressenCache = null;     // Array oder null (noch nicht geladen)
+
+function kontoAppCacheZuruecksetzen() {
+  kontoBestellungenCache = null;
+  kontoAdressenCache = null;
+}
+
+const KONTO_STATUS_LABEL = {
+  eingegangen: 'Eingegangen',
+  bestaetigt: 'Bestätigt',
+  fertig: 'Fertig',
+};
+function kontoStatusLabel(status) {
+  return KONTO_STATUS_LABEL[status] || status;
+}
+function kontoStatusBadgeKlasse(status) {
+  return `konto-status-badge konto-status-${status in KONTO_STATUS_LABEL ? status : 'eingegangen'}`;
+}
+
+function kontoFormatGeld(betrag) {
+  return (Number(betrag) || 0).toFixed(2).replace('.', ',') + ' €';
+}
+
+function kontoFormatDatum(isoString) {
+  try {
+    const d = new Date(isoString);
+    return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })
+      + ' · ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  } catch (e) {
+    return isoString;
+  }
+}
+
+// Kurze, für Menschen lesbare Bestellnummer (die order_id ist intern ein langer
+// Hex-String) - wir zeigen die ersten 8 Zeichen in Großschreibung, konsistent
+// mit success.html/verfolgen.html, die dieselbe order_id ebenfalls verkürzt
+// anzeigen.
+function kontoBestellnummerKurz(orderId) {
+  return (orderId || '').slice(0, 8).toUpperCase();
+}
+
+function kontoAppWechsleTab(tab) {
+  kontoAppAktuellerTab = tab;
+
+  document.querySelectorAll('.konto-app-nav-item[data-tab]').forEach(btn => {
+    btn.classList.toggle('aktiv', btn.dataset.tab === tab);
+  });
+  document.querySelectorAll('.konto-tab-panel').forEach(panel => {
+    panel.classList.toggle('aktiv', panel.id === `kontoTab-${tab}`);
+  });
+
+  if (tab === 'uebersicht') kontoAppRenderUebersicht();
+  else if (tab === 'bestellungen') kontoAppLadeBestellungen();
+  else if (tab === 'treue') kontoAppRenderTreue();
+  else if (tab === 'persoenlich') kontoAppRenderPersoenlich();
+  else if (tab === 'adressen') kontoAppLadeAdressen();
+  else if (tab === 'sicherheit') { /* reine Formulare, keine Daten zu laden */ }
+  else if (tab === 'einstellungen') { /* reine Formulare, keine Daten zu laden */ }
+
+  if (window.feather) feather.replace();
+}
+
+// --- 1. Übersicht ---
+function kontoAppRenderUebersicht() {
+  if (!aktuellerKunde) return;
+  document.getElementById('kontoUebersichtBegruessung').textContent = `Hallo ${aktuellerKunde.vorname}!`;
+  kontoRenderTreueBlock(
+    document.getElementById('kontoUebersichtTreueZahl'),
+    document.getElementById('kontoUebersichtProgressBar'),
+    document.getElementById('kontoUebersichtTreueHinweis'),
+  );
+  kontoAppLadeBestellungen(true);
+}
+
+function kontoRenderTreueBlock(zahlEl, barEl, hinweisEl) {
+  const stand = aktuellerKunde.treue_zaehler % TREUE_ZYKLUS;
+  zahlEl.textContent = `${stand} / ${TREUE_ZYKLUS}`;
+  barEl.style.width = `${(stand / TREUE_ZYKLUS) * 100}%`;
+
+  if (aktuellerKunde.treue_bonus_frei) {
+    hinweisEl.textContent = 'Dein zusätzlicher 10-%-Treuebonus ist bereit und wird automatisch bei deiner nächsten Bestellung angewendet.';
+  } else {
+    const fehlend = TREUE_ZYKLUS - stand;
+    hinweisEl.textContent = `Noch ${fehlend} ${fehlend === 1 ? 'qualifizierende Bestellung' : 'qualifizierende Bestellungen'} bis zu deinem zusätzlichen 10-%-Treuebonus.`;
+  }
+}
+
+// --- 2. Meine Bestellungen (auch von der Übersicht genutzt) ---
+async function kontoAppLadeBestellungen(nurFuerUebersicht) {
+  const liste = document.getElementById('kontoBestellungenListe');
+
+  if (kontoBestellungenCache === null) {
+    try {
+      const res = await fetch(`${BACKEND_URL}/konto/bestellungen`, { credentials: 'include' });
+      if (!res.ok) throw new Error('Bestellungen konnten nicht geladen werden.');
+      kontoBestellungenCache = await res.json();
+    } catch (e) {
+      console.error(e);
+      kontoBestellungenCache = [];
+      if (!nurFuerUebersicht) {
+        liste.innerHTML = '<p class="konto-leer-hinweis">Deine Bestellungen konnten nicht geladen werden. Bitte versuche es erneut.</p>';
+      }
+      return;
+    }
+  }
+
+  kontoUebersichtBestellungenAnzeigen();
+  if (!nurFuerUebersicht) kontoBestellungslisteRendern();
+}
+
+function kontoUebersichtBestellungenAnzeigen() {
+  const laufendeCard = document.getElementById('kontoUebersichtLaufendeCard');
+  const laufendeInhalt = document.getElementById('kontoUebersichtLaufendeInhalt');
+  const letzteCard = document.getElementById('kontoUebersichtLetzteCard');
+  const letzteInhalt = document.getElementById('kontoUebersichtLetzteInhalt');
+
+  const bestellungen = kontoBestellungenCache || [];
+  // bestellungen sind serverseitig bereits nach erstellt_um DESC sortiert.
+  // "Laufend" und "Letzte" schließen sich gegenseitig aus (laufend = noch nicht
+  // fertig, letzte = bereits fertig) - dieselbe Bestellung kann also nie in
+  // beiden Karten gleichzeitig auftauchen.
+  const laufende = bestellungen.find(b => b.status !== 'fertig');
+  const letzte = bestellungen.find(b => b.status === 'fertig');
+
+  if (laufende) {
+    laufendeCard.style.display = '';
+    laufendeInhalt.innerHTML = kontoUebersichtZeileHtml(laufende);
+  } else {
+    laufendeCard.style.display = 'none';
+  }
+
+  if (letzte) {
+    letzteCard.style.display = '';
+    letzteInhalt.innerHTML = kontoUebersichtZeileHtml(letzte);
+  } else {
+    letzteCard.style.display = 'none';
+  }
+}
+
+function kontoUebersichtZeileHtml(b) {
+  return `
+    <div class="konto-bestellung-haupt" style="margin-top:6px">
+      <span class="konto-bestellung-nr">#${kontoBestellnummerKurz(b.order_id)} · ${kontoFormatGeld(b.gesamt)}</span>
+      <span class="konto-bestellung-datum">${kontoFormatDatum(b.erstellt_um)}</span>
+    </div>
+    <span class="${kontoStatusBadgeKlasse(b.status)}" style="margin-top:8px;display:inline-block">${kontoStatusLabel(b.status)}</span>
+  `;
+}
+
+function kontoBestellungslisteRendern() {
+  const liste = document.getElementById('kontoBestellungenListe');
+  const bestellungen = kontoBestellungenCache || [];
+
+  if (bestellungen.length === 0) {
+    liste.innerHTML = '<p class="konto-leer-hinweis">Du hast noch keine Bestellungen aufgegeben.</p>';
+    return;
+  }
+
+  liste.innerHTML = bestellungen.map(b => kontoBestellungCardHtml(b)).join('');
+}
+
+function kontoBestellungCardHtml(b) {
+  const artikelHtml = (b.artikel || []).map(a => `
+    <div class="konto-artikel-zeile"><span>${kontoEscapeHtml(a.name)}</span><span>${kontoFormatGeld(a.preis)}</span></div>
+  `).join('');
+
+  const rabattZeilen = [];
+  if (b.online_rabatt_betrag > 0) {
+    rabattZeilen.push(`<div class="konto-rabatt-zeile"><span>Online-Rabatt (10%)</span><span>−${kontoFormatGeld(b.online_rabatt_betrag)}</span></div>`);
+  }
+  if (b.treue_rabatt_betrag > 0) {
+    rabattZeilen.push(`<div class="konto-rabatt-zeile"><span>Treuebonus (10%)</span><span>−${kontoFormatGeld(b.treue_rabatt_betrag)}</span></div>`);
+  }
+
+  return `
+    <div class="konto-bestellung-card" id="kontoBestellungCard-${b.order_id}">
+      <div class="konto-bestellung-kopf" onclick="kontoBestellungUmschalten('${b.order_id}')">
+        <div class="konto-bestellung-haupt">
+          <span class="konto-bestellung-nr">#${kontoBestellnummerKurz(b.order_id)}</span>
+          <span class="konto-bestellung-datum">${kontoFormatDatum(b.erstellt_um)}</span>
+        </div>
+        <div class="konto-bestellung-rechts">
+          <span class="konto-bestellung-betrag">${kontoFormatGeld(b.gesamt)}</span>
+          <span class="${kontoStatusBadgeKlasse(b.status)}">${kontoStatusLabel(b.status)}</span>
+          <i data-feather="chevron-down" class="konto-bestellung-chevron"></i>
+        </div>
+      </div>
+      <div class="konto-bestellung-details">
+        <div class="konto-bestellung-meta">
+          <span><strong>${b.bestellart === 'lieferung' ? 'Lieferung' : 'Abholung'}</strong></span>
+          <span>Zahlung: <strong>${b.zahlung === 'kreditkarte' ? 'Kreditkarte' : 'Bar'}</strong></span>
+        </div>
+        ${artikelHtml}
+        ${rabattZeilen.join('')}
+        <div class="konto-bestellung-summe"><span>Gesamt</span><span>${kontoFormatGeld(b.gesamt)}</span></div>
+      </div>
+    </div>
+  `;
+}
+
+function kontoEscapeHtml(text) {
+  const div = document.createElement('div');
+  div.textContent = text || '';
+  return div.innerHTML;
+}
+
+function kontoBestellungUmschalten(orderId) {
+  const card = document.getElementById(`kontoBestellungCard-${orderId}`);
+  if (card) card.classList.toggle('aufgeklappt');
+}
+
+// --- 3. Treue & Rabatte ---
+function kontoAppRenderTreue() {
+  if (!aktuellerKunde) return;
+  kontoRenderTreueBlock(
+    document.getElementById('kontoTreueZahl'),
+    document.getElementById('kontoTreueProgressBar'),
+    document.getElementById('kontoTreueHinweis'),
+  );
+  document.getElementById('kontoTreueBonusBanner').style.display = aktuellerKunde.treue_bonus_frei ? 'flex' : 'none';
+}
+
+// --- 4. Persönliche Daten ---
+function kontoAppRenderPersoenlich() {
+  if (!aktuellerKunde) return;
+  document.getElementById('kontoPersoVorname').textContent = aktuellerKunde.vorname;
+  document.getElementById('kontoPersoNachname').textContent = aktuellerKunde.nachname;
+  document.getElementById('kontoPersoEmail').textContent = aktuellerKunde.email;
+  document.getElementById('kontoPersoTelefon').textContent = aktuellerKunde.telefon || '—';
+  kontoPersoenlichBearbeitenUmschalten(false);
+}
+
+function kontoPersoenlichBearbeitenUmschalten(bearbeiten) {
+  document.getElementById('kontoPersoenlichAnsicht').style.display = bearbeiten ? 'none' : 'block';
+  document.getElementById('kontoPersoenlichForm').style.display = bearbeiten ? 'block' : 'none';
+  document.getElementById('kontoPersoenlichFehler').style.display = 'none';
+  if (bearbeiten && aktuellerKunde) {
+    document.getElementById('kontoPersoInputVorname').value = aktuellerKunde.vorname;
+    document.getElementById('kontoPersoInputNachname').value = aktuellerKunde.nachname;
+    document.getElementById('kontoPersoInputTelefon').value = aktuellerKunde.telefon || '';
+  }
+}
+
+async function kontoPersoenlichSpeichern(event) {
+  event.preventDefault();
+  const vorname = document.getElementById('kontoPersoInputVorname').value.trim();
+  const nachname = document.getElementById('kontoPersoInputNachname').value.trim();
+  const telefon = document.getElementById('kontoPersoInputTelefon').value.trim();
+  const fehlerBox = document.getElementById('kontoPersoenlichFehler');
+  const btn = document.getElementById('kontoPersoenlichSpeichernBtn');
+  fehlerBox.style.display = 'none';
+  btn.disabled = true;
+
+  try {
+    const res = await fetch(`${BACKEND_URL}/konto/profil`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ vorname, nachname, telefon }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      aktuellerKunde.vorname = data.vorname;
+      aktuellerKunde.nachname = data.nachname;
+      aktuellerKunde.telefon = data.telefon;
+      document.getElementById('nav-konto-vorname').textContent = aktuellerKunde.vorname;
+      document.getElementById('nav-konto-vorname-mobil').textContent = aktuellerKunde.vorname;
+      kontoAppRenderPersoenlich();
+      zeigeMeldung('Deine Daten wurden aktualisiert.');
+    } else {
+      fehlerBox.textContent = data.detail || 'Speichern fehlgeschlagen.';
+      fehlerBox.style.display = 'block';
+    }
+  } catch (e) {
+    fehlerBox.textContent = 'Backend nicht erreichbar. Bitte später erneut versuchen.';
+    fehlerBox.style.display = 'block';
+    console.error(e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// --- 5. Lieferadressen ---
+// Lädt /konto/adressen genau einmal (gecacht in kontoAdressenCache) und liefert
+// das Ergebnis als Promise zurück - gemeinsam verwendet von der Lieferadressen-
+// Ansicht im Kundenkonto UND vom Checkout-Vorausfüllen weiter unten, damit es
+// dafür keinen zweiten/separaten Datenweg zum selben Endpunkt gibt. Mehrere
+// gleichzeitige Aufrufer (z. B. Login-Vorausfüllen und ein offener Lieferadressen-
+// Tab) teilen sich denselben laufenden Request statt doppelt zu laden.
+let kontoAdressenLadeFehler = false;
+let kontoAdressenLadePromise = null;
+
+function kontoAdressenSicherstellenGeladen() {
+  if (kontoAdressenCache !== null) return Promise.resolve(kontoAdressenCache);
+  if (!kontoAdressenLadePromise) {
+    kontoAdressenLadePromise = fetch(`${BACKEND_URL}/konto/adressen`, { credentials: 'include' })
+      .then(res => {
+        if (!res.ok) throw new Error('Adressen konnten nicht geladen werden.');
+        return res.json();
+      })
+      .then(data => {
+        kontoAdressenCache = data;
+        kontoAdressenLadeFehler = false;
+        return kontoAdressenCache;
+      })
+      .catch(e => {
+        console.error(e);
+        kontoAdressenCache = [];
+        kontoAdressenLadeFehler = true;
+        return kontoAdressenCache;
+      })
+      .finally(() => {
+        kontoAdressenLadePromise = null;
+      });
+  }
+  return kontoAdressenLadePromise;
+}
+
+// ===== CHECKOUT: gespeicherte Standard-Lieferadresse vorausfüllen =====
+// Reine Komfortfunktion für das EINE vorhandene Adressfeld im Bestellformular
+// (#adresse - Straße/Hausnummer/PLZ/Ort als ein zusammenhängendes Textfeld;
+// ein separates Feld für Adresszusatz/Etage/Klingelname existiert im aktuellen
+// Bestellformular nicht, "Hinweis" ist ein allgemeines Notizfeld und wird
+// deshalb bewusst NICHT dafür zweckentfremdet).
+//
+// Hier wird zunächst ausschließlich der TEXT vorausgefüllt. adresseGeoResult
+// wird NICHT aus dem gespeicherten Text selbst "vertraut" oder festgeschrieben
+// - stattdessen wird die vorausgefüllte Adresse im Anschluss automatisch über
+// denselben Nominatim-Mechanismus geprüft wie eine manuell eingegebene Adresse
+// (siehe checkoutAdresseAutoValidieren() weiter unten). Nur wenn diese Prüfung
+// ein eindeutiges Ergebnis liefert, wird adresseGeoResult gesetzt. Schlägt die
+// Prüfung fehl oder ist sie mehrdeutig, bleibt adresseGeoResult null und der
+// Kunde muss seine Adresse beim Abschicken weiterhin ganz normal aus der
+// Vorschlagsliste bestätigen, exakt wie bei jeder frei getippten Adresse auch
+// (siehe abschicken()). So wird nie clientseitig eine Lieferberechtigung oder
+// ein Liefergebiet aus der gespeicherten Adresse erfunden - es wird lediglich
+// derselbe bestehende Prüfmechanismus automatisch für sie angestoßen.
+let checkoutAdressePrefillLetzterWert = null; // der zuletzt AUTOMATISCH gesetzte Wert
+
+async function checkoutAdressePrefillVersuchen() {
+  if (!aktuellerKunde) return;       // nicht eingeloggt: Formular bleibt wie bisher
+  if (bestellart !== 'lieferung') return;
+
+  const feld = document.getElementById('adresse');
+  if (!feld) return;
+
+  const adressen = await kontoAdressenSicherstellenGeladen();
+  const standard = (adressen || []).find(a => a.ist_standard);
+  if (!standard) return;             // keine gespeicherte Standardadresse: Formular bleibt wie bisher
+
+  const vorschlag = `${standard.strasse} ${standard.hausnummer}, ${standard.plz} ${standard.ort}`.trim();
+
+  // Nur vorausfüllen, wenn das Feld noch leer ist ODER noch exakt unseren
+  // zuletzt automatisch eingetragenen Vorschlag enthält. Eine zwischenzeitliche
+  // manuelle Eingabe des Kunden (auch beim Hin- und Herwechseln zwischen
+  // Lieferung und Abholung) wird dadurch nie überschrieben.
+  const aktuellerWert = feld.value.trim();
+  if (aktuellerWert !== '' && aktuellerWert !== checkoutAdressePrefillLetzterWert) return;
+
+  feld.value = vorschlag;
+  checkoutAdressePrefillLetzterWert = vorschlag;
+
+  // Komfort-Erweiterung: dieselbe Adresse zusätzlich automatisch validieren
+  // (siehe unten) - absichtlich nicht abgewartet, damit das Vorausfüllen des
+  // Textfelds selbst nicht auf den Netzwerk-Roundtrip warten muss.
+  checkoutAdresseAutoValidieren(vorschlag);
+}
+
+// Validiert/geocodiert eine automatisch vorausgefüllte Adresse über denselben
+// Nominatim-Mechanismus wie die manuelle Vorschlagsliste (ladeVorschlaege()),
+// und wertet ein eindeutiges Ergebnis über dieselbe geoErgebnisAuswerten()-
+// Logik aus wie eine manuelle Auswahl in waehleAdresse(). Im Unterschied zu
+// waehleAdresse() wird der Text von #adresse hier NICHT überschrieben (er ist
+// bereits korrekt) - nur adresseGeoResult und die #lieferstatus-Anzeige werden
+// bei Erfolg gesetzt.
+//
+// adresseGeoResult wird nur gesetzt, wenn die Suche nach exakt diesem Text
+// genau EIN Ergebnis liefert (eindeutig). Liefert sie kein oder mehrere
+// Ergebnisse, bleibt adresseGeoResult unangetastet (null) und das bisherige
+// Verhalten (manuelle Bestätigung nötig) bleibt bestehen; bei mehreren
+// Ergebnissen wird zusätzlich direkt die bereits geladene Vorschlagsliste
+// angezeigt, damit der Kunde nicht erneut tippen muss, um sie zu sehen.
+let checkoutAdresseAutoValidierungFuer = null; // welcher Text wurde zuletzt automatisch geprüft (Dedup gegen wiederholte Anfragen bei Bestellart-Wechseln)
+
+async function checkoutAdresseAutoValidieren(adresseText) {
+  if (checkoutAdresseAutoValidierungFuer === adresseText) return; // bereits geprüft - kein erneuter Request
+  checkoutAdresseAutoValidierungFuer = adresseText;
+
+  const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(adresseText)}&countrycodes=de&limit=5&addressdetails=1`;
+  let data;
+  try {
+    const res = await fetch(url, { headers: { 'Accept-Language': 'de' } });
+    data = await res.json();
+  } catch (e) {
+    console.error('Nominatim Fehler (Auto-Validierung):', e);
+    return;
+  }
+
+  // Zwischenzeitlich könnte der Kunde das Feld bereits manuell verändert oder
+  // auf Abholung umgeschaltet haben, während die Anfrage lief - dann nicht
+  // mehr nachträglich in adresseGeoResult/#lieferstatus eingreifen.
+  const feld = document.getElementById('adresse');
+  if (!feld || feld.value.trim() !== adresseText || bestellart !== 'lieferung') return;
+
+  if (!data || data.length === 0) return;   // kein Treffer: bisheriges Verhalten (Gate bleibt bestehen)
+
+  if (data.length > 1) {
+    zeigeVorschlaege(data);                 // mehrdeutig: Vorschlagsliste direkt anzeigen statt erneut tippen zu müssen
+    return;
+  }
+
+  // Genau ein eindeutiges Ergebnis: exakt dieselbe Auswertung wie bei
+  // manueller Auswahl - der Feldtext bleibt dabei bewusst unverändert.
+  geoErgebnisAuswerten(data[0]);
+}
+
+async function kontoAppLadeAdressen() {
+  const liste = document.getElementById('kontoAdressenListe');
+  await kontoAdressenSicherstellenGeladen();
+  if (kontoAdressenLadeFehler) {
+    liste.innerHTML = '<p class="konto-leer-hinweis">Deine Adressen konnten nicht geladen werden. Bitte versuche es erneut.</p>';
+    return;
+  }
+  kontoAdressenlisteRendern();
+}
+
+function kontoAdressenlisteRendern() {
+  const liste = document.getElementById('kontoAdressenListe');
+  const adressen = kontoAdressenCache || [];
+
+  if (adressen.length === 0) {
+    liste.innerHTML = '<p class="konto-leer-hinweis">Du hast noch keine Lieferadresse gespeichert.</p>';
+    return;
+  }
+
+  liste.innerHTML = adressen.map(a => `
+    <div class="konto-adresse-card">
+      <div class="konto-adresse-zeilen">
+        ${a.ist_standard ? '<span class="konto-standard-badge">Standard</span><br>' : ''}
+        ${kontoEscapeHtml(a.strasse)} ${kontoEscapeHtml(a.hausnummer)}<br>
+        ${kontoEscapeHtml(a.plz)} ${kontoEscapeHtml(a.ort)}
+        ${a.zusatz ? `<br><span class="konto-adresse-zusatz">${kontoEscapeHtml(a.zusatz)}</span>` : ''}
+      </div>
+      <div class="konto-adresse-aktionen">
+        ${a.ist_standard ? '' : `<button type="button" class="konto-adresse-aktion-btn" onclick="kontoAdresseStandardSetzen(${a.id})">Als Standard</button>`}
+        <button type="button" class="konto-adresse-aktion-btn" onclick="kontoAdresseFormOeffnen(${a.id})">Bearbeiten</button>
+        <button type="button" class="konto-adresse-aktion-btn konto-loeschen-link" onclick="kontoAdresseLoeschen(${a.id})">Löschen</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+function kontoAdresseFormOeffnen(adresseId) {
+  const form = document.getElementById('kontoAdresseForm');
+  document.getElementById('kontoAdresseFehler').style.display = 'none';
+  document.getElementById('kontoAdresseFormId').value = adresseId || '';
+
+  if (adresseId) {
+    const a = (kontoAdressenCache || []).find(x => x.id === adresseId);
+    document.getElementById('kontoAdresseStrasse').value = a ? a.strasse : '';
+    document.getElementById('kontoAdresseHausnummer').value = a ? a.hausnummer : '';
+    document.getElementById('kontoAdressePlz').value = a ? a.plz : '';
+    document.getElementById('kontoAdresseOrt').value = a ? a.ort : '';
+    document.getElementById('kontoAdresseZusatz').value = a ? (a.zusatz || '') : '';
+  } else {
+    document.getElementById('kontoAdresseStrasse').value = '';
+    document.getElementById('kontoAdresseHausnummer').value = '';
+    document.getElementById('kontoAdressePlz').value = '';
+    document.getElementById('kontoAdresseOrt').value = '';
+    document.getElementById('kontoAdresseZusatz').value = '';
+  }
+
+  form.style.display = 'block';
+  document.getElementById('kontoAdresseHinzufuegenBtn').style.display = 'none';
+  form.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function kontoAdresseFormSchliessen() {
+  document.getElementById('kontoAdresseForm').style.display = 'none';
+  document.getElementById('kontoAdresseHinzufuegenBtn').style.display = 'inline-flex';
+}
+
+async function kontoAdresseSpeichern(event) {
+  event.preventDefault();
+  const adresseId = document.getElementById('kontoAdresseFormId').value;
+  const body = {
+    strasse: document.getElementById('kontoAdresseStrasse').value.trim(),
+    hausnummer: document.getElementById('kontoAdresseHausnummer').value.trim(),
+    plz: document.getElementById('kontoAdressePlz').value.trim(),
+    ort: document.getElementById('kontoAdresseOrt').value.trim(),
+    zusatz: document.getElementById('kontoAdresseZusatz').value.trim(),
+  };
+  const fehlerBox = document.getElementById('kontoAdresseFehler');
+  const btn = document.getElementById('kontoAdresseSpeichernBtn');
+  fehlerBox.style.display = 'none';
+  btn.disabled = true;
+
+  const url = adresseId
+    ? `${BACKEND_URL}/konto/adressen/${adresseId}/aktualisieren`
+    : `${BACKEND_URL}/konto/adressen`;
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      kontoAdressenCache = null; // neu laden, Standard-Logik kann sich serverseitig verschoben haben
+      kontoAdresseFormSchliessen();
+      await kontoAppLadeAdressen();
+      zeigeMeldung(adresseId ? 'Adresse aktualisiert.' : 'Adresse gespeichert.');
+    } else {
+      fehlerBox.textContent = data.detail || 'Speichern fehlgeschlagen.';
+      fehlerBox.style.display = 'block';
+    }
+  } catch (e) {
+    fehlerBox.textContent = 'Backend nicht erreichbar. Bitte später erneut versuchen.';
+    fehlerBox.style.display = 'block';
+    console.error(e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function kontoAdresseLoeschen(adresseId) {
+  if (!confirm('Diese Adresse wirklich löschen?')) return;
+  try {
+    const res = await fetch(`${BACKEND_URL}/konto/adressen/${adresseId}/loeschen`, {
+      method: 'POST',
+      credentials: 'include',
+    });
+    if (res.ok) {
+      kontoAdressenCache = null;
+      await kontoAppLadeAdressen();
+      zeigeMeldung('Adresse gelöscht.');
+    } else {
+      zeigeMeldung('Adresse konnte nicht gelöscht werden.');
+    }
+  } catch (e) {
+    console.error(e);
+    zeigeMeldung('Backend nicht erreichbar.');
+  }
+}
+
+async function kontoAdresseStandardSetzen(adresseId) {
+  try {
+    const res = await fetch(`${BACKEND_URL}/konto/adressen/${adresseId}/standard`, {
+      method: 'POST',
+      credentials: 'include',
+    });
+    if (res.ok) {
+      kontoAdressenCache = null;
+      await kontoAppLadeAdressen();
+    } else {
+      zeigeMeldung('Standardadresse konnte nicht gesetzt werden.');
+    }
+  } catch (e) {
+    console.error(e);
+    zeigeMeldung('Backend nicht erreichbar.');
+  }
+}
+
+// --- 6. Sicherheit ---
+function kontoPasswortSichtbarkeitUmschalten(feldId, btn) {
+  const feld = document.getElementById(feldId);
+  const sichtbar = feld.type === 'text';
+  feld.type = sichtbar ? 'password' : 'text';
+  if (btn) btn.innerHTML = `<i data-feather="${sichtbar ? 'eye' : 'eye-off'}"></i>`;
+  if (window.feather) feather.replace();
+}
+
+async function kontoPasswortAendernSenden(event) {
+  event.preventDefault();
+  const aktuelles_passwort = document.getElementById('kontoPasswortAktuell').value;
+  const neues_passwort = document.getElementById('kontoPasswortNeu').value;
+  const neues_passwort_wiederholen = document.getElementById('kontoPasswortWiederholen').value;
+  const fehlerBox = document.getElementById('kontoPasswortFehler');
+  const btn = document.getElementById('kontoPasswortSpeichernBtn');
+  fehlerBox.style.display = 'none';
+
+  if (neues_passwort !== neues_passwort_wiederholen) {
+    fehlerBox.textContent = 'Die neuen Passwörter stimmen nicht überein.';
+    fehlerBox.style.display = 'block';
+    return;
+  }
+
+  btn.disabled = true;
+  try {
+    const res = await fetch(`${BACKEND_URL}/konto/passwort`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ aktuelles_passwort, neues_passwort, neues_passwort_wiederholen }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      // main.py konto_passwort_aendern() beendet ALLE Sessions dieses Kunden
+      // (auch die gerade benutzte) - keine unsichere Abkürzung. Die aktuelle
+      // Sitzung ist also jetzt ebenfalls ungültig; wir melden den Kunden daher
+      // auch clientseitig konsequent ab und bitten um eine erneute Anmeldung.
+      document.getElementById('kontoPasswortForm').reset();
+      schliesseKontoPanel();
+      setKontoStatus(null);
+      zeigeMeldung('Passwort geändert. Bitte melde dich erneut an.');
+    } else {
+      fehlerBox.textContent = data.detail || 'Passwort konnte nicht geändert werden.';
+      fehlerBox.style.display = 'block';
+    }
+  } catch (e) {
+    fehlerBox.textContent = 'Backend nicht erreichbar. Bitte später erneut versuchen.';
+    fehlerBox.style.display = 'block';
+    console.error(e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function kontoAndereGeraeteAbmelden() {
+  try {
+    const res = await fetch(`${BACKEND_URL}/konto/sessions/andere-abmelden`, {
+      method: 'POST',
+      credentials: 'include',
+    });
+    if (res.ok) {
+      zeigeMeldung('Du wurdest von allen anderen Geräten abgemeldet.');
+    } else {
+      zeigeMeldung('Das hat leider nicht funktioniert. Bitte versuche es erneut.');
+    }
+  } catch (e) {
+    console.error(e);
+    zeigeMeldung('Backend nicht erreichbar.');
+  }
+}
+
+// --- 7. Einstellungen ---
+function kontoKontoLoeschenUmschalten(oeffnen) {
+  document.getElementById('kontoLoeschenForm').style.display = oeffnen ? 'block' : 'none';
+  document.getElementById('kontoLoeschenOeffnenBtn').style.display = oeffnen ? 'none' : 'inline-flex';
+  document.getElementById('kontoLoeschenFehler').style.display = 'none';
+  document.getElementById('kontoLoeschenPasswort').value = '';
+}
+
+async function kontoKontoLoeschenSenden(event) {
+  event.preventDefault();
+  const passwort = document.getElementById('kontoLoeschenPasswort').value;
+  const fehlerBox = document.getElementById('kontoLoeschenFehler');
+  fehlerBox.style.display = 'none';
+
+  if (!confirm('Dein Konto wird deaktiviert und deine persönlichen Daten werden anonymisiert. Das kann nicht rückgängig gemacht werden. Wirklich fortfahren?')) {
+    return;
+  }
+
+  try {
+    const res = await fetch(`${BACKEND_URL}/konto/account/loeschen`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ passwort }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      schliesseKontoPanel();
+      setKontoStatus(null);
+      zeigeMeldung('Dein Konto wurde gelöscht.');
+    } else {
+      fehlerBox.textContent = data.detail || 'Konto konnte nicht gelöscht werden.';
+      fehlerBox.style.display = 'block';
+    }
+  } catch (e) {
+    fehlerBox.textContent = 'Backend nicht erreichbar. Bitte später erneut versuchen.';
+    fehlerBox.style.display = 'block';
+    console.error(e);
   }
 }
 

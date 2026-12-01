@@ -3762,12 +3762,23 @@
       <!-- WARENKORB -->
       <section class="box warenkorb-box">
         <h2>Warenkorb</h2>
+        <p class="neukundenrabatt-hinweis" id="treueHinweis" style="display:none">
+          Noch 1 Bestellung mit Gericht bis zu deinem nächsten Treuebonus (zusätzlich 10%)!
+        </p>
         <ul id="warenkorb">
           <li class="warenkorb-leer" id="warenkorbLeer">Noch nichts im Warenkorb.</li>
         </ul>
         <div class="gesamt-zeile gesamt-sub">
           <span>Zwischensumme</span>
           <span><span id="summe">0,00</span> €</span>
+        </div>
+        <div class="gesamt-zeile gesamt-sub gesamt-rabatt" id="onlineRabattZeile" style="display:none">
+          <span>Online-Rabatt (−10%)</span>
+          <span>−<span id="onlineRabattBetragAnzeige">0,00</span> €</span>
+        </div>
+        <div class="gesamt-zeile gesamt-sub gesamt-rabatt" id="treueBonusZeile" style="display:none">
+          <span>Treuebonus (−10%)</span>
+          <span>−<span id="treueBonusBetragAnzeige">0,00</span> €</span>
         </div>
         <div class="gesamt-zeile gesamt-sub" id="lieferkosten-zeile">
           <span>Lieferkosten</span>
@@ -4039,25 +4050,268 @@
     </div>
   </div>
 
-  <!-- KONTO-PANEL: Kontodaten für eingeloggten Kunden -->
-  <div id="kontoPanelModal" class="modal-overlay" onclick="schliesseKontoPanel(event)">
-    <div class="modal-box" style="max-width:400px">
-      <div class="modal-kopf">
+  <!-- KONTO-APP: vollständiger Kundenkontobereich (Übersicht/Bestellungen/Treue &
+       Rabatte/Persönliche Daten/Lieferadressen/Sicherheit/Einstellungen). Alle
+       Daten kommen ausschließlich von /auth/me, /konto/bestellungen und
+       /konto/adressen - es wird keine zweite Rabatt-/Treuelogik im Frontend
+       nachgebaut (siehe script.js, Abschnitt KUNDENKONTO-APP). -->
+  <div id="kontoPanelModal" class="modal-overlay konto-app-overlay" onclick="schliesseKontoPanel(event)">
+    <div class="konto-app">
+      <div class="konto-app-kopf">
         <div>
           <p class="modal-sub">Kundenkonto</p>
           <h3>Mein Konto</h3>
         </div>
         <button class="modal-schliessen" onclick="schliesseKontoPanel()">✕</button>
       </div>
-      <div class="konto-panel-feld">
-        <span class="konto-panel-label">Name</span>
-        <span id="kontoPanelName" class="konto-panel-wert"></span>
+
+      <div class="konto-app-body">
+        <nav class="konto-app-sidebar" id="kontoAppSidebar">
+          <button type="button" class="konto-app-nav-item" data-tab="uebersicht" onclick="kontoAppWechsleTab('uebersicht')">
+            <i data-feather="home"></i><span>Übersicht</span>
+          </button>
+          <button type="button" class="konto-app-nav-item" data-tab="bestellungen" onclick="kontoAppWechsleTab('bestellungen')">
+            <i data-feather="shopping-bag"></i><span>Meine Bestellungen</span>
+          </button>
+          <button type="button" class="konto-app-nav-item" data-tab="treue" onclick="kontoAppWechsleTab('treue')">
+            <i data-feather="award"></i><span>Treue &amp; Rabatte</span>
+          </button>
+          <button type="button" class="konto-app-nav-item" data-tab="persoenlich" onclick="kontoAppWechsleTab('persoenlich')">
+            <i data-feather="user"></i><span>Persönliche Daten</span>
+          </button>
+          <button type="button" class="konto-app-nav-item" data-tab="adressen" onclick="kontoAppWechsleTab('adressen')">
+            <i data-feather="map-pin"></i><span>Lieferadressen</span>
+          </button>
+          <button type="button" class="konto-app-nav-item" data-tab="sicherheit" onclick="kontoAppWechsleTab('sicherheit')">
+            <i data-feather="lock"></i><span>Sicherheit</span>
+          </button>
+          <button type="button" class="konto-app-nav-item" data-tab="einstellungen" onclick="kontoAppWechsleTab('einstellungen')">
+            <i data-feather="settings"></i><span>Einstellungen</span>
+          </button>
+          <div class="konto-app-nav-trenner"></div>
+          <button type="button" class="konto-app-nav-item konto-app-nav-abmelden" onclick="kontoAbmelden()">
+            <i data-feather="log-out"></i><span>Abmelden</span>
+          </button>
+        </nav>
+
+        <div class="konto-app-content">
+
+          <!-- 1. ÜBERSICHT -->
+          <section class="konto-tab-panel" id="kontoTab-uebersicht">
+            <h4 class="konto-tab-titel" id="kontoUebersichtBegruessung">Hallo!</h4>
+
+            <div class="konto-card konto-treue-card">
+              <div class="konto-treue-kopf">
+                <span class="konto-card-label">Treueprogramm</span>
+                <span class="konto-treue-zahl" id="kontoUebersichtTreueZahl">0 / 5</span>
+              </div>
+              <div class="konto-progress"><div class="konto-progress-bar" id="kontoUebersichtProgressBar" style="width:0%"></div></div>
+              <p class="konto-treue-hinweis" id="kontoUebersichtTreueHinweis"></p>
+            </div>
+
+            <div class="konto-card konto-info-card">
+              <p><i data-feather="percent"></i> <span>Auf jede Bestellung erhältst du automatisch <strong>10&nbsp;% Online-Rabatt</strong>.</span></p>
+            </div>
+
+            <div class="konto-card" id="kontoUebersichtLaufendeCard" style="display:none">
+              <span class="konto-card-label">Aktuell laufende Bestellung</span>
+              <div id="kontoUebersichtLaufendeInhalt"></div>
+            </div>
+
+            <div class="konto-card" id="kontoUebersichtLetzteCard" style="display:none">
+              <span class="konto-card-label">Letzte Bestellung</span>
+              <div id="kontoUebersichtLetzteInhalt"></div>
+            </div>
+
+            <div class="konto-schnellaktionen">
+              <button type="button" class="konto-btn-sekundaer" onclick="kontoAppWechsleTab('bestellungen')"><i data-feather="list"></i> Bestellungen ansehen</button>
+              <button type="button" class="konto-btn-sekundaer" onclick="kontoAppWechsleTab('persoenlich')"><i data-feather="edit-2"></i> Daten bearbeiten</button>
+            </div>
+          </section>
+
+          <!-- 2. MEINE BESTELLUNGEN -->
+          <section class="konto-tab-panel" id="kontoTab-bestellungen">
+            <h4 class="konto-tab-titel">Meine Bestellungen</h4>
+            <div id="kontoBestellungenListe"><p class="konto-leer-hinweis">Bestellungen werden geladen…</p></div>
+          </section>
+
+          <!-- 3. TREUE und RABATTE -->
+          <section class="konto-tab-panel" id="kontoTab-treue">
+            <h4 class="konto-tab-titel">Treue &amp; Rabatte</h4>
+
+            <div class="konto-card konto-treue-card">
+              <div class="konto-treue-kopf">
+                <span class="konto-card-label">Dein Treuestatus</span>
+                <span class="konto-treue-zahl" id="kontoTreueZahl">0 / 5</span>
+              </div>
+              <div class="konto-progress"><div class="konto-progress-bar" id="kontoTreueProgressBar" style="width:0%"></div></div>
+              <p class="konto-treue-hinweis" id="kontoTreueHinweis"></p>
+            </div>
+
+            <div class="konto-treue-bonus-banner" id="kontoTreueBonusBanner" style="display:none">
+              <i data-feather="gift"></i>
+              <span>Dein zusätzlicher 10&nbsp;%-Treuebonus ist bereit und wird automatisch bei deiner nächsten Bestellung angewendet.</span>
+            </div>
+
+            <div class="konto-card konto-info-card">
+              <p><i data-feather="percent"></i> <span><strong>10&nbsp;% Online-Rabatt</strong> gibt es auf jede Bestellung – ganz ohne Mindestbestellwert.</span></p>
+              <p><i data-feather="award"></i> <span>Jede <strong>5.&nbsp;qualifizierende Bestellung</strong> bringt dir zusätzlich <strong>10&nbsp;% Treuebonus</strong> auf den Warenwert.</span></p>
+              <p class="konto-info-klein"><i data-feather="info"></i> <span>Reine Getränke- oder Extras-Bestellungen erhalten den Online-Rabatt, zählen aber nicht für den Treuezähler – dafür braucht es mindestens ein Gericht in der Bestellung.</span></p>
+            </div>
+          </section>
+
+          <!-- 4. PERSÖNLICHE DATEN -->
+          <section class="konto-tab-panel" id="kontoTab-persoenlich">
+            <h4 class="konto-tab-titel">Persönliche Daten</h4>
+
+            <div id="kontoPersoenlichAnsicht">
+              <div class="konto-panel-feld">
+                <span class="konto-panel-label">Vorname</span>
+                <span class="konto-panel-wert" id="kontoPersoVorname"></span>
+              </div>
+              <div class="konto-panel-feld">
+                <span class="konto-panel-label">Nachname</span>
+                <span class="konto-panel-wert" id="kontoPersoNachname"></span>
+              </div>
+              <div class="konto-panel-feld">
+                <span class="konto-panel-label">E-Mail</span>
+                <span class="konto-panel-wert" id="kontoPersoEmail"></span>
+              </div>
+              <div class="konto-panel-feld">
+                <span class="konto-panel-label">Telefonnummer</span>
+                <span class="konto-panel-wert" id="kontoPersoTelefon"></span>
+              </div>
+              <p class="konto-info-klein konto-email-hinweis"><i data-feather="info"></i> <span>Die E-Mail-Adresse kann aktuell nicht direkt geändert werden, da dafür eine erneute Bestätigung nötig wäre. Bitte wende dich an uns, falls du eine andere E-Mail-Adresse benötigst.</span></p>
+              <button type="button" class="konto-btn-sekundaer" onclick="kontoPersoenlichBearbeitenUmschalten(true)"><i data-feather="edit-2"></i> Bearbeiten</button>
+            </div>
+
+            <form id="kontoPersoenlichForm" style="display:none" onsubmit="kontoPersoenlichSpeichern(event)">
+              <div class="form-group">
+                <label>Vorname</label>
+                <input type="text" id="kontoPersoInputVorname" required maxlength="60">
+              </div>
+              <div class="form-group">
+                <label>Nachname</label>
+                <input type="text" id="kontoPersoInputNachname" required maxlength="60">
+              </div>
+              <div class="form-group">
+                <label>Telefonnummer</label>
+                <input type="tel" id="kontoPersoInputTelefon" maxlength="30" placeholder="optional">
+              </div>
+              <p id="kontoPersoenlichFehler" class="konto-fehler" style="display:none"></p>
+              <div class="konto-form-aktionen">
+                <button type="button" class="konto-btn-sekundaer" onclick="kontoPersoenlichBearbeitenUmschalten(false)">Abbrechen</button>
+                <button type="submit" class="submit-btn" id="kontoPersoenlichSpeichernBtn">Speichern</button>
+              </div>
+            </form>
+          </section>
+
+          <!-- 5. LIEFERADRESSEN -->
+          <section class="konto-tab-panel" id="kontoTab-adressen">
+            <h4 class="konto-tab-titel">Lieferadressen</h4>
+            <div id="kontoAdressenListe"><p class="konto-leer-hinweis">Adressen werden geladen…</p></div>
+
+            <button type="button" class="konto-btn-sekundaer" id="kontoAdresseHinzufuegenBtn" onclick="kontoAdresseFormOeffnen()"><i data-feather="plus"></i> Adresse hinzufügen</button>
+
+            <form id="kontoAdresseForm" style="display:none" onsubmit="kontoAdresseSpeichern(event)">
+              <input type="hidden" id="kontoAdresseFormId" value="">
+              <div class="form-group">
+                <label>Straße</label>
+                <input type="text" id="kontoAdresseStrasse" required maxlength="120">
+              </div>
+              <div class="form-group">
+                <label>Hausnummer</label>
+                <input type="text" id="kontoAdresseHausnummer" required maxlength="20">
+              </div>
+              <div class="form-group">
+                <label>PLZ</label>
+                <input type="text" id="kontoAdressePlz" required maxlength="10">
+              </div>
+              <div class="form-group">
+                <label>Ort</label>
+                <input type="text" id="kontoAdresseOrt" required maxlength="80">
+              </div>
+              <div class="form-group">
+                <label>Zusatz (optional)</label>
+                <input type="text" id="kontoAdresseZusatz" maxlength="120" placeholder="Etage, Klingelname, …">
+              </div>
+              <p id="kontoAdresseFehler" class="konto-fehler" style="display:none"></p>
+              <div class="konto-form-aktionen">
+                <button type="button" class="konto-btn-sekundaer" onclick="kontoAdresseFormSchliessen()">Abbrechen</button>
+                <button type="submit" class="submit-btn" id="kontoAdresseSpeichernBtn">Speichern</button>
+              </div>
+            </form>
+          </section>
+
+          <!-- 6. SICHERHEIT -->
+          <section class="konto-tab-panel" id="kontoTab-sicherheit">
+            <h4 class="konto-tab-titel">Sicherheit</h4>
+
+            <div class="konto-card konto-status-card">
+              <i data-feather="check-circle"></i>
+              <span>E-Mail-Adresse bestätigt</span>
+            </div>
+
+            <h5 class="konto-unterabschnitt-titel">Passwort ändern</h5>
+            <form id="kontoPasswortForm" onsubmit="kontoPasswortAendernSenden(event)">
+              <div class="form-group">
+                <label>Aktuelles Passwort</label>
+                <div class="konto-passwort-wrapper">
+                  <input type="password" id="kontoPasswortAktuell" required>
+                  <button type="button" class="konto-passwort-toggle" onclick="kontoPasswortSichtbarkeitUmschalten('kontoPasswortAktuell', this)"><i data-feather="eye"></i></button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label>Neues Passwort</label>
+                <div class="konto-passwort-wrapper">
+                  <input type="password" id="kontoPasswortNeu" required minlength="8">
+                  <button type="button" class="konto-passwort-toggle" onclick="kontoPasswortSichtbarkeitUmschalten('kontoPasswortNeu', this)"><i data-feather="eye"></i></button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label>Neues Passwort wiederholen</label>
+                <div class="konto-passwort-wrapper">
+                  <input type="password" id="kontoPasswortWiederholen" required minlength="8">
+                  <button type="button" class="konto-passwort-toggle" onclick="kontoPasswortSichtbarkeitUmschalten('kontoPasswortWiederholen', this)"><i data-feather="eye"></i></button>
+                </div>
+              </div>
+              <p id="kontoPasswortFehler" class="konto-fehler" style="display:none"></p>
+              <button type="submit" class="submit-btn" id="kontoPasswortSpeichernBtn">Passwort ändern</button>
+            </form>
+
+            <h5 class="konto-unterabschnitt-titel">Sitzungen</h5>
+            <p class="konto-info-klein">Melde dich von allen anderen Geräten ab, auf denen du aktuell angemeldet bist. Diese Sitzung bleibt aktiv.</p>
+            <button type="button" class="konto-btn-sekundaer" onclick="kontoAndereGeraeteAbmelden()"><i data-feather="monitor"></i> Von allen anderen Geräten abmelden</button>
+          </section>
+
+          <!-- 7. EINSTELLUNGEN -->
+          <section class="konto-tab-panel" id="kontoTab-einstellungen">
+            <h4 class="konto-tab-titel">Einstellungen</h4>
+
+            <button type="button" class="konto-btn-sekundaer" onclick="kontoAbmelden()"><i data-feather="log-out"></i> Abmelden</button>
+
+            <div class="konto-gefahrenzone">
+              <h5 class="konto-unterabschnitt-titel konto-gefahr-titel">Konto löschen</h5>
+              <p class="konto-info-klein">Dein Konto wird deaktiviert und deine persönlichen Daten werden anonymisiert. Deine Bestellhistorie bleibt aus abrechnungstechnischen Gründen erhalten, ist aber nicht mehr mit deinem Namen verknüpft. Dieser Schritt kann nicht rückgängig gemacht werden.</p>
+
+              <button type="button" class="konto-btn-gefahr" id="kontoLoeschenOeffnenBtn" onclick="kontoKontoLoeschenUmschalten(true)">Konto löschen</button>
+
+              <form id="kontoLoeschenForm" style="display:none" onsubmit="kontoKontoLoeschenSenden(event)">
+                <div class="form-group">
+                  <label>Zur Bestätigung: Passwort eingeben</label>
+                  <input type="password" id="kontoLoeschenPasswort" required>
+                </div>
+                <p id="kontoLoeschenFehler" class="konto-fehler" style="display:none"></p>
+                <div class="konto-form-aktionen">
+                  <button type="button" class="konto-btn-sekundaer" onclick="kontoKontoLoeschenUmschalten(false)">Abbrechen</button>
+                  <button type="submit" class="konto-btn-gefahr">Konto endgültig löschen</button>
+                </div>
+              </form>
+            </div>
+          </section>
+
+        </div>
       </div>
-      <div class="konto-panel-feld">
-        <span class="konto-panel-label">E-Mail</span>
-        <span id="kontoPanelEmail" class="konto-panel-wert"></span>
-      </div>
-      <button type="button" class="submit-btn konto-abmelden-btn" onclick="kontoAbmelden()">Abmelden</button>
     </div>
   </div>
 

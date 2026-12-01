@@ -630,6 +630,23 @@ body {
   font-size: 22px;
   color: #c0392b;
 }
+.gesamt-rabatt {
+  color: #2d6a4f;
+  font-weight: 600;
+}
+
+/* Neukundenrabatt-Hinweis (Warenkorb) */
+.neukundenrabatt-hinweis {
+  display: block;
+  background: #f0fff4;
+  border: 1px solid #a8d5b5;
+  color: #2d6a4f;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
 
 /* Liefergebiet Badge */
 .liefergebiet-badge {
@@ -1798,6 +1815,633 @@ body {
   margin-top: 20px;
   background: linear-gradient(135deg, #555, #333) !important;
   box-shadow: none !important;
+}
+
+/* ===========================
+   KUNDENKONTO-APP (ausgebauter Kontobereich)
+   Übersicht / Meine Bestellungen / Treue & Rabatte / Persönliche Daten /
+   Lieferadressen / Sicherheit / Einstellungen.
+   Eigenständige Struktur statt des generischen .modal-box, damit Desktop
+   (linke Navigation + rechter Inhalt) und Mobile (gestapelt, vollflächig)
+   jeweils ein sauberes Layout bekommen.
+=========================== */
+.konto-app-overlay {
+  align-items: center;
+}
+
+.konto-app {
+  background: white;
+  width: 100%;
+  max-width: 880px;
+  height: 640px;
+  max-height: 88vh;
+  border-radius: 20px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  animation: slideUp 0.25s ease;
+  box-shadow: 0 20px 60px rgba(0,0,0,0.25);
+}
+
+.konto-app-kopf {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 22px 28px;
+  border-bottom: 1px solid #f0ece6;
+  flex-shrink: 0;
+}
+.konto-app-kopf h3 {
+  font-family: 'Playfair Display', serif;
+  font-size: 20px;
+  color: #1a1a1a;
+  margin: 0;
+}
+
+.konto-app-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+/* --- Linke Navigation --- */
+.konto-app-sidebar {
+  width: 230px;
+  flex-shrink: 0;
+  background: #faf9f7;
+  border-right: 1px solid #f0ece6;
+  padding: 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+}
+
+.konto-app-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  background: none;
+  border: none;
+  text-align: left;
+  padding: 11px 14px;
+  border-radius: 10px;
+  font-family: 'Inter', sans-serif;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #555;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.konto-app-nav-item i {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  stroke-width: 2;
+}
+.konto-app-nav-item:hover {
+  background: #f5f0eb;
+  color: #1a1a1a;
+}
+.konto-app-nav-item.aktiv {
+  background: #fff9f9;
+  color: #c0392b;
+  border: 1.5px solid #f0d5d2;
+}
+.konto-app-nav-trenner {
+  height: 1px;
+  background: #ece6de;
+  margin: 10px 6px;
+}
+.konto-app-nav-abmelden {
+  color: #999;
+}
+.konto-app-nav-abmelden:hover {
+  background: #fdecea;
+  color: #c0392b;
+}
+
+/* --- Rechter Inhaltsbereich --- */
+.konto-app-content {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 28px 32px 36px;
+}
+
+.konto-tab-panel {
+  display: none;
+}
+.konto-tab-panel.aktiv {
+  display: block;
+  animation: fadeIn 0.2s ease;
+}
+@keyframes fadeIn {
+  from { opacity: 0; } to { opacity: 1; }
+}
+
+.konto-tab-titel {
+  font-family: 'Playfair Display', serif;
+  font-size: 22px;
+  color: #1a1a1a;
+  margin: 0 0 20px;
+}
+
+.konto-begruessung {
+  font-family: 'Playfair Display', serif;
+  font-size: 22px;
+  color: #1a1a1a;
+  margin: 0 0 20px;
+}
+
+.konto-unterabschnitt-titel {
+  font-family: 'Inter', sans-serif;
+  font-size: 13.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: #999;
+  font-weight: 700;
+  margin: 28px 0 14px;
+}
+.konto-unterabschnitt-titel:first-of-type {
+  margin-top: 0;
+}
+.konto-gefahr-titel {
+  color: #c0392b;
+}
+
+/* --- Cards --- */
+.konto-card {
+  background: #faf9f7;
+  border: 1px solid #f0ece6;
+  border-radius: 14px;
+  padding: 18px 20px;
+  margin-bottom: 16px;
+}
+.konto-card-label {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: #999;
+  font-weight: 700;
+}
+.konto-info-card p {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 14.5px;
+  color: #444;
+  line-height: 1.5;
+  margin: 0 0 10px;
+}
+.konto-info-card p:last-child {
+  margin-bottom: 0;
+}
+.konto-info-card i {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: #c0392b;
+  stroke-width: 2;
+}
+.konto-info-klein {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  color: #888;
+  line-height: 1.5;
+  margin: 10px 0 18px;
+}
+.konto-info-klein i {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  margin-top: 2px;
+  stroke-width: 2;
+}
+.konto-email-hinweis {
+  margin-top: 4px;
+}
+
+.konto-status-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #1e7e42;
+  background: #eefbf1;
+  border-color: #d5efdd;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.konto-status-card i {
+  width: 18px;
+  height: 18px;
+  stroke-width: 2;
+}
+
+/* --- Treuefortschritt --- */
+.konto-treue-card {
+  background: linear-gradient(135deg, #fff6f5, #fff);
+  border-color: #f3ddd9;
+}
+.konto-treue-kopf {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.konto-treue-zahl {
+  font-family: 'Playfair Display', serif;
+  font-size: 19px;
+  color: #c0392b;
+  font-weight: 700;
+}
+.konto-progress {
+  height: 9px;
+  background: #f0e4e1;
+  border-radius: 5px;
+  overflow: hidden;
+}
+.konto-progress-bar {
+  height: 100%;
+  background: linear-gradient(135deg, #c0392b, #e74c3c);
+  border-radius: 5px;
+  transition: width 0.4s ease;
+}
+.konto-treue-hinweis {
+  font-size: 13.5px;
+  color: #777;
+  margin: 10px 0 0;
+  line-height: 1.5;
+}
+.konto-treue-bonus-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: #fff6ea;
+  border: 1.5px solid #f3ddb0;
+  color: #7a5b16;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 14px 16px;
+  border-radius: 12px;
+  margin-bottom: 16px;
+}
+.konto-treue-bonus-banner i {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  stroke-width: 2;
+}
+
+/* --- Schnellaktionen / sekundäre Buttons --- */
+.konto-schnellaktionen {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.konto-btn-sekundaer {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: white;
+  border: 1.5px solid #e8e2da;
+  color: #1a1a1a;
+  font-family: 'Inter', sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 11px 18px;
+  border-radius: 11px;
+  cursor: pointer;
+  transition: border-color 0.2s, background 0.2s;
+}
+.konto-btn-sekundaer i {
+  width: 15px;
+  height: 15px;
+  stroke-width: 2;
+}
+.konto-btn-sekundaer:hover {
+  border-color: #c0392b;
+  background: #fff9f9;
+  color: #c0392b;
+}
+.konto-btn-gefahr {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: white;
+  border: 1.5px solid #f0c9c4;
+  color: #c0392b;
+  font-family: 'Inter', sans-serif;
+  font-size: 14px;
+  font-weight: 700;
+  padding: 11px 18px;
+  border-radius: 11px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+.konto-btn-gefahr:hover {
+  background: #fdecea;
+}
+
+.konto-leer-hinweis {
+  color: #999;
+  font-size: 14.5px;
+  padding: 18px 0;
+  text-align: center;
+}
+
+.konto-form-aktionen {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+.konto-form-aktionen .submit-btn {
+  width: auto;
+  flex: 1;
+}
+
+/* --- Passwortfelder mit Show/Hide --- */
+.konto-passwort-wrapper {
+  position: relative;
+}
+.konto-passwort-wrapper input {
+  padding-right: 48px !important;
+}
+.konto-passwort-toggle {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: none;
+  border: none;
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #999;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.konto-passwort-toggle:hover {
+  background: #f5f0eb;
+  color: #555;
+}
+.konto-passwort-toggle i {
+  width: 17px;
+  height: 17px;
+  stroke-width: 2;
+}
+
+.konto-gefahrenzone {
+  margin-top: 8px;
+  padding-top: 20px;
+  border-top: 1px solid #f0ece6;
+}
+
+/* --- Bestellhistorie --- */
+.konto-bestellung-card {
+  border: 1px solid #f0ece6;
+  border-radius: 14px;
+  margin-bottom: 12px;
+  overflow: hidden;
+}
+.konto-bestellung-kopf {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 18px;
+  cursor: pointer;
+  background: #fff;
+  transition: background 0.15s;
+}
+.konto-bestellung-kopf:hover {
+  background: #faf9f7;
+}
+.konto-bestellung-haupt {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.konto-bestellung-nr {
+  font-weight: 700;
+  color: #1a1a1a;
+  font-size: 15px;
+}
+.konto-bestellung-datum {
+  font-size: 12.5px;
+  color: #999;
+}
+.konto-bestellung-rechts {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-shrink: 0;
+}
+.konto-bestellung-betrag {
+  font-weight: 700;
+  color: #1a1a1a;
+  font-size: 15.5px;
+  white-space: nowrap;
+}
+.konto-status-badge {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  padding: 5px 10px;
+  border-radius: 20px;
+  white-space: nowrap;
+}
+.konto-status-eingegangen { background: #fff6ea; color: #7a5b16; }
+.konto-status-bestaetigt { background: #eaf2ff; color: #2255a4; }
+.konto-status-fertig { background: #eafbee; color: #1e7e42; }
+.konto-bestellung-chevron {
+  width: 16px;
+  height: 16px;
+  color: #bbb;
+  stroke-width: 2;
+  transition: transform 0.2s;
+  flex-shrink: 0;
+}
+.konto-bestellung-card.aufgeklappt .konto-bestellung-chevron {
+  transform: rotate(180deg);
+}
+.konto-bestellung-details {
+  display: none;
+  padding: 0 18px 18px;
+  border-top: 1px solid #f0ece6;
+}
+.konto-bestellung-card.aufgeklappt .konto-bestellung-details {
+  display: block;
+}
+.konto-bestellung-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 14px 0;
+  font-size: 13px;
+  color: #777;
+}
+.konto-bestellung-meta strong {
+  color: #333;
+  font-weight: 600;
+}
+.konto-artikel-zeile {
+  display: flex;
+  justify-content: space-between;
+  font-size: 14px;
+  color: #333;
+  padding: 6px 0;
+}
+.konto-artikel-zeile + .konto-artikel-zeile {
+  border-top: 1px solid #f5f0eb;
+}
+.konto-rabatt-zeile {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13.5px;
+  color: #27ae60;
+  padding: 4px 0;
+}
+.konto-bestellung-summe {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 700;
+  color: #1a1a1a;
+  font-size: 15px;
+  padding-top: 10px;
+  margin-top: 6px;
+  border-top: 1.5px solid #ece6de;
+}
+
+/* --- Adresskarten --- */
+.konto-adresse-card {
+  border: 1px solid #f0ece6;
+  border-radius: 14px;
+  padding: 16px 18px;
+  margin-bottom: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 14px;
+}
+.konto-adresse-zeilen {
+  font-size: 14.5px;
+  color: #1a1a1a;
+  line-height: 1.5;
+}
+.konto-adresse-zeilen .konto-adresse-zusatz {
+  color: #888;
+  font-size: 13px;
+}
+.konto-standard-badge {
+  display: inline-block;
+  background: #fff9f9;
+  color: #c0392b;
+  border: 1px solid #f0d5d2;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  padding: 3px 8px;
+  border-radius: 20px;
+  margin-bottom: 6px;
+}
+.konto-adresse-aktionen {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.konto-adresse-aktion-btn {
+  background: none;
+  border: none;
+  color: #777;
+  font-family: 'Inter', sans-serif;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 3px 0;
+  text-align: right;
+  white-space: nowrap;
+}
+.konto-adresse-aktion-btn:hover {
+  color: #c0392b;
+  text-decoration: underline;
+}
+.konto-adresse-aktion-btn.konto-loeschen-link:hover {
+  color: #c0392b;
+}
+
+/* --- Mobile: vollflächig, Navigation gestapelt als horizontale Leiste --- */
+@media (max-width: 900px) {
+  .konto-app-overlay {
+    padding: 0;
+    align-items: stretch;
+  }
+  .konto-app {
+    max-width: none;
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    border-radius: 0;
+  }
+  .konto-app-body {
+    flex-direction: column;
+  }
+  .konto-app-sidebar {
+    width: 100%;
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: visible;
+    border-right: none;
+    border-bottom: 1px solid #f0ece6;
+    padding: 10px 12px;
+    gap: 6px;
+  }
+  .konto-app-nav-item {
+    flex-shrink: 0;
+    white-space: nowrap;
+    padding: 9px 13px;
+  }
+  .konto-app-nav-item span {
+    display: inline;
+  }
+  .konto-app-nav-trenner {
+    display: none;
+  }
+  .konto-app-nav-abmelden {
+    display: none; /* auf Mobile reicht der Abmelden-Eintrag im Einstellungen-Tab */
+  }
+  .konto-app-content {
+    padding: 22px 18px 32px;
+  }
+}
+
+@media (max-width: 480px) {
+  .konto-app-nav-item span {
+    font-size: 13px;
+  }
+  .konto-bestellung-kopf {
+    flex-wrap: wrap;
+  }
+  .konto-adresse-card {
+    flex-direction: column;
+  }
+  .konto-adresse-aktionen {
+    flex-direction: row;
+    width: 100%;
+    justify-content: flex-start;
+    gap: 16px;
+  }
 }
 
 /* Sektionen im Modal */
