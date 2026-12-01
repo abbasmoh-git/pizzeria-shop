@@ -21,9 +21,31 @@ load_dotenv()  # Liest die .env Datei im gleichen Ordner
 
 app = FastAPI()
 
+# ===== CORS / ERLAUBTE ORIGINS =====
+# Lokal (ohne gesetzte Umgebungsvariable CORS_ALLOWED_ORIGINS) bleiben genau die
+# bisherigen Entwicklungs-Origins erlaubt: VS Code Live Server fuer das Frontend
+# (Port 5500) und der lokale Webserver fuer das Dashboard (Port 8080, siehe
+# dashboard-starten.bat). Fuer den produktiven Betrieb in der .env auf die
+# tatsaechliche(n) Produktions-Origin(s) setzen, mehrere durch Komma getrennt, z.B.
+# CORS_ALLOWED_ORIGINS=https://www.pizzeria-pinocchio.de
+# Bewusst KEIN Wildcard "*" als Fallback: zusammen mit allow_credentials=True waere
+# das unsicher, da sonst jede beliebige Website mit Cookies auf dieses Backend
+# zugreifen koennte.
+_CORS_ORIGINS_LOKAL_STANDARD = [
+    "http://localhost:5500",
+    "http://127.0.0.1:5500",
+    "http://localhost:8080",
+    "http://127.0.0.1:8080",
+]
+_cors_origins_env = os.getenv("CORS_ALLOWED_ORIGINS", "").strip()
+if _cors_origins_env:
+    CORS_ALLOWED_ORIGINS = [o.strip() for o in _cors_origins_env.split(",") if o.strip()]
+else:
+    CORS_ALLOWED_ORIGINS = _CORS_ORIGINS_LOKAL_STANDARD
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -86,8 +108,13 @@ def pruefe_dashboard_login(credentials: HTTPBasicCredentials = Depends(security)
     return credentials.username
 
 
-# ===== DATENBANK (SQLite, eine einzelne Datei neben main.py) =====
-DB_PFAD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bestellungen.db")
+# ===== DATENBANK (SQLite) =====
+# Lokal (ohne gesetzte Umgebungsvariable DB_PFAD) weiterhin exakt die bisherige Datei
+# direkt neben main.py. Ist DB_PFAD gesetzt (z.B. auf einen Render Persistent Disk
+# Mountpfad wie /var/data/bestellungen.db), wird stattdessen dieser Pfad verwendet -
+# fuer dauerhaften Speicher im produktiven Betrieb. Keine Migration bestehender Daten.
+_DB_PFAD_LOKAL_STANDARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bestellungen.db")
+DB_PFAD = os.getenv("DB_PFAD", _DB_PFAD_LOKAL_STANDARD)
 
 
 def get_db():
