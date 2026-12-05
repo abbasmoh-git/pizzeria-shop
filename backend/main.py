@@ -1900,16 +1900,28 @@ def dashboard_eta_setzen(order_id: str, eingabe: EtaEingabe, user: str = Depends
         conn.close()
         raise HTTPException(status_code=404, detail="Bestellung nicht gefunden")
 
-    conn.execute(
-        "UPDATE bestellungen SET status = 'bestaetigt', eta_minuten = ?, eta_gesetzt_um = ? WHERE id = ?",
+    # Atomarer Guard direkt im UPDATE: ETA darf nur beim echten Erst-Uebergang
+    # 'eingegangen' -> 'bestaetigt' gesetzt werden (analog zum rowcount-Guard bei
+    # dashboard_fertig()). Ein zweiter Aufruf fuer dieselbe Bestellung - egal ob mit
+    # identischer oder anderer eta_minuten, und egal ob die Bestellung inzwischen
+    # 'bestaetigt' oder schon 'fertig' ist - findet die Zeile nicht mehr bei
+    # status='eingegangen' vor: rowcount bleibt 0, nichts wird ueberschrieben, keine
+    # zweite ETA-Mail wird verschickt. Eine nicht existierende order_id wurde bereits
+    # oben (404) behandelt.
+    update_ergebnis = conn.execute(
+        "UPDATE bestellungen SET status = 'bestaetigt', eta_minuten = ?, eta_gesetzt_um = ? "
+        "WHERE id = ? AND status = 'eingegangen'",
         (eingabe.eta_minuten, jetzt_iso(), order_id),
     )
+    neu_gesetzt = update_ergebnis.rowcount == 1
     conn.commit()
     conn.close()
 
-    # Zweite Bestätigungsmail: Zeit ist jetzt vom Restaurant bestätigt.
-    fertig_um = datetime.now(timezone.utc).astimezone(BERLIN_TZ) + timedelta(minutes=eingabe.eta_minuten)
-    sende_eta_bestaetigung(row["email"], row["name"], order_id, row["bestellart"], eingabe.eta_minuten, fertig_um)
+    if neu_gesetzt:
+        # Zweite Bestätigungsmail: Zeit ist jetzt vom Restaurant bestätigt. Wird durch
+        # den Guard oben garantiert nur noch genau einmal pro Bestellung verschickt.
+        fertig_um = datetime.now(timezone.utc).astimezone(BERLIN_TZ) + timedelta(minutes=eingabe.eta_minuten)
+        sende_eta_bestaetigung(row["email"], row["name"], order_id, row["bestellart"], eingabe.eta_minuten, fertig_um)
 
     return {"status": "ok"}
 
