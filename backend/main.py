@@ -1796,8 +1796,13 @@ async def stripe_webhook(request: Request):
                 rabatt_endgueltig_verbrauchen(order_id, zeile["kunde_id"])
 
             # Bestellbestätigung erst jetzt verschicken (Zahlung ist bestätigt,
-            # nicht schon beim Erstellen der Stripe-Session).
-            if zeile is not None:
+            # nicht schon beim Erstellen der Stripe-Session) - UND nur beim echten
+            # Erst-Uebergang (neu_uebergegangen), analog zur Neukundenrabatt-Absicherung
+            # oben. Ohne dieses zweite neu_uebergegangen wuerde jede erneute Zustellung
+            # desselben Stripe-Events (Retry) die Bestellbestaetigung ein weiteres Mal
+            # verschicken, obwohl der Status bereits korrekt nur einmal gesetzt wird -
+            # das war der gefundene Fehler.
+            if zeile is not None and neu_uebergegangen:
                 sende_bestellbestaetigung(
                     zeile["email"], zeile["name"], order_id, zeile["bestellart"],
                     json.loads(zeile["artikel_json"]), zeile["gesamt"],
