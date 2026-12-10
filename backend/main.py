@@ -1,5 +1,6 @@
 from fastapi import FastAPI, Request, Response, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 from typing import List, Optional
@@ -626,6 +627,28 @@ class KontoRegistrierung(BaseModel):
 
 EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
+# Telefonnummern: Ziffern, +, -, /, Klammern, Leerzeichen, max. 30 Zeichen (deckt
+# normale deutsche Rufnummern inkl. Vorwahl/Leerzeichen/+49 ab). Zentral an einer
+# Stelle definiert und sowohl von /konto/profil als auch von /bestellen und
+# /checkout-session verwendet (Security-Fix #4, Security-Audit Schritt 2/12),
+# damit Kundenkonto und Bestellung konsistent validieren.
+TELEFON_REGEX = re.compile(r"^[0-9+\-/()\s]{0,30}$")
+
+# Security-Fix #4 (Security-Audit Schritt 2/12): zentrale Laengenlimits fuer vom
+# Kunden frei eingebbare Textfelder. Reine Defense-in-Depth gegen Daten-/Logspam
+# und unvernueftig grosse Eingaben - keine neue Geschaeftslogik, keine neuen
+# Pflichtfelder, keine neuen Zeichenverbote. Grosszuegig gewaehlt, damit normale
+# Eingaben (auch mit Umlauten/Apostroph/Bindestrich usw.) nie faelschlich
+# abgelehnt werden.
+NAME_MAX_LAENGE = 80
+EMAIL_MAX_LAENGE = 254
+ADRESSE_MAX_LAENGE = 300
+HINWEIS_MAX_LAENGE = 500
+ADRESSFELD_MAX_LAENGE = 150
+HAUSNUMMER_MAX_LAENGE = 20
+PLZ_MAX_LAENGE = 12
+ORT_MAX_LAENGE = 100
+
 
 def bestellart_fehler(bestellung: "Bestellung") -> Optional[str]:
     """Prüft, ob Bestellart, Adresse und E-Mail zusammenpassen. Gibt eine
@@ -636,6 +659,41 @@ def bestellart_fehler(bestellung: "Bestellung") -> Optional[str]:
         return "Für eine Lieferung wird eine Adresse benötigt."
     if not EMAIL_REGEX.match((bestellung.email or "").strip()):
         return "Bitte gib eine gültige E-Mail-Adresse an."
+    return None
+
+
+def bestelldaten_validieren(bestellung: "Bestellung") -> Optional[str]:
+    """Security-Fix #4 (Security-Audit Schritt 2/12): trimmt und validiert
+    telefon/adresse/hinweis zentral fuer /bestellen und /checkout-session -
+    identische Regeln fuer Bar- und Stripe-Pfad, da beide Endpunkte diese
+    Funktion vor berechne_bestellung() aufrufen. Mutiert bestellung in-place
+    (getrimmte Werte), analog zu name/email, die die beiden Endpunkte bereits
+    serverseitig setzen. Gibt eine Fehlermeldung zurueck, oder None wenn alles
+    in Ordnung ist.
+
+    HTML wird hier bewusst NICHT entfernt oder "bereinigt" - das waere reine
+    Kosmetik ohne Sicherheitsgewinn, da die Darstellung bereits an anderer
+    Stelle sicher escaped wird (siehe Security-Fix #1, dashboard.html). Hier
+    geht es ausschliesslich um Validitaet/Groesse, nicht um Inhalt - normale
+    Sonderzeichen/Unicode (Umlaute, Apostroph, Bindestrich usw.) bleiben also
+    uneingeschraenkt erlaubt. Die bestehende Nominatim-/Liefergebiets-Pruefung
+    der Adresse (liefergebiet_bestimmen(), siehe berechne_bestellung()) bleibt
+    unveraendert massgeblich - diese Funktion laeuft lediglich VOR ihr."""
+    telefon = (bestellung.telefon or "").strip()
+    if not TELEFON_REGEX.match(telefon):
+        return "Bitte gib eine gültige Telefonnummer an."
+    bestellung.telefon = telefon
+
+    adresse = (bestellung.adresse or "").strip()
+    if len(adresse) > ADRESSE_MAX_LAENGE:
+        return "Die Adresse ist zu lang."
+    bestellung.adresse = adresse
+
+    hinweis = (bestellung.hinweis or "").strip()
+    if len(hinweis) > HINWEIS_MAX_LAENGE:
+        return "Der Hinweis ist zu lang."
+    bestellung.hinweis = hinweis
+
     return None
 
 
@@ -1810,6 +1868,16 @@ def bestellen(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe_kunden
     bestellung.name = f"{kunde['vorname']} {kunde['nachname']}".strip()
     bestellung.email = kunde["email"]
 
+    # Security-Fix #4 (Security-Audit Schritt 2/12): telefon/adresse/hinweis zuerst
+    # auf Laenge/Format pruefen (identisch zu /checkout-session) - noch bevor
+    # ueberhaupt eine order_id erzeugt wird. Klarer 4xx-Fehler bei ungueltigen
+    # Eingaben; der JSON-Body behaelt zusaetzlich status/message bei, damit das
+    # bestehende Frontend (liest data.message, nicht den HTTP-Status) unveraendert
+    # funktioniert.
+    fehler = bestelldaten_validieren(bestellung)
+    if fehler:
+        return JSONResponse(status_code=422, content={"status": "error", "message": fehler})
+
     # order_id wird hier (statt erst in bestellung_speichern()) erzeugt, weil eine
     # evtl. Treuebonus-Reservierung in berechne_bestellung() bereits atomar an
     # diese order_id gebunden wird (siehe treue_bonus_reservieren()). tracking_token
@@ -1861,6 +1929,12 @@ def checkout_session(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe
     # analog zu /bestellen.
     bestellung.name = f"{kunde['vorname']} {kunde['nachname']}".strip()
     bestellung.email = kunde["email"]
+
+    # Security-Fix #4 (Security-Audit Schritt 2/12): identische Pruefung wie bei
+    # /bestellen - siehe dortiger Kommentar.
+    fehler = bestelldaten_validieren(bestellung)
+    if fehler:
+        return JSONResponse(status_code=422, content={"status": "error", "message": fehler})
 
     # order_id wird hier (statt erst in bestellung_speichern()) erzeugt - siehe
     # Kommentar bei /bestellen. Preise, Öffnungszeiten, Adresse/Liefergebiet zuerst
@@ -2264,10 +2338,16 @@ def auth_register(eingabe: KontoRegistrierung, request: Request):
 
     if not vorname:
         raise HTTPException(status_code=400, detail="Bitte gib einen Vornamen an.")
+    if len(vorname) > NAME_MAX_LAENGE:
+        raise HTTPException(status_code=400, detail="Der Vorname ist zu lang.")
     if not nachname:
         raise HTTPException(status_code=400, detail="Bitte gib einen Nachnamen an.")
+    if len(nachname) > NAME_MAX_LAENGE:
+        raise HTTPException(status_code=400, detail="Der Nachname ist zu lang.")
     if not EMAIL_REGEX.match(email):
         raise HTTPException(status_code=400, detail="Bitte gib eine gültige E-Mail-Adresse an.")
+    if len(email) > EMAIL_MAX_LAENGE:
+        raise HTTPException(status_code=400, detail="Die E-Mail-Adresse ist zu lang.")
     if len(passwort) < 8:
         raise HTTPException(status_code=400, detail="Das Passwort muss mindestens 8 Zeichen lang sein.")
 
@@ -2600,7 +2680,9 @@ class KontoLoeschung(BaseModel):
     passwort: str
 
 
-TELEFON_REGEX = re.compile(r"^[0-9+\-/()\s]{0,30}$")
+# TELEFON_REGEX ist jetzt zentral weiter oben definiert (direkt bei EMAIL_REGEX),
+# damit sie sowohl hier (/konto/profil) als auch von /bestellen/
+# /checkout-session verwendet werden kann (Security-Fix #4).
 
 
 def bestellung_fuer_konto_darstellen(row: sqlite3.Row) -> dict:
@@ -2658,8 +2740,12 @@ def konto_profil_aktualisieren(eingabe: ProfilAktualisierung, kunde: sqlite3.Row
 
     if not vorname:
         raise HTTPException(status_code=400, detail="Bitte gib einen Vornamen an.")
+    if len(vorname) > NAME_MAX_LAENGE:
+        raise HTTPException(status_code=400, detail="Der Vorname ist zu lang.")
     if not nachname:
         raise HTTPException(status_code=400, detail="Bitte gib einen Nachnamen an.")
+    if len(nachname) > NAME_MAX_LAENGE:
+        raise HTTPException(status_code=400, detail="Der Nachname ist zu lang.")
     if not TELEFON_REGEX.match(telefon):
         raise HTTPException(status_code=400, detail="Bitte gib eine gültige Telefonnummer an.")
 
@@ -2698,12 +2784,22 @@ def adresse_eingabe_pruefen(eingabe: AdresseEingabe) -> tuple:
     zusatz = (eingabe.zusatz or "").strip()
     if not strasse:
         raise HTTPException(status_code=400, detail="Bitte gib eine Straße an.")
+    if len(strasse) > ADRESSFELD_MAX_LAENGE:
+        raise HTTPException(status_code=400, detail="Die Straße ist zu lang.")
     if not hausnummer:
         raise HTTPException(status_code=400, detail="Bitte gib eine Hausnummer an.")
+    if len(hausnummer) > HAUSNUMMER_MAX_LAENGE:
+        raise HTTPException(status_code=400, detail="Die Hausnummer ist zu lang.")
     if not plz:
         raise HTTPException(status_code=400, detail="Bitte gib eine Postleitzahl an.")
+    if len(plz) > PLZ_MAX_LAENGE:
+        raise HTTPException(status_code=400, detail="Die Postleitzahl ist zu lang.")
     if not ort:
         raise HTTPException(status_code=400, detail="Bitte gib einen Ort an.")
+    if len(ort) > ORT_MAX_LAENGE:
+        raise HTTPException(status_code=400, detail="Der Ort ist zu lang.")
+    if len(zusatz) > ADRESSFELD_MAX_LAENGE:
+        raise HTTPException(status_code=400, detail="Der Adresszusatz ist zu lang.")
     return strasse, hausnummer, plz, ort, zusatz
 
 
