@@ -142,9 +142,16 @@
 
 <script src="config.js"></script>
 <script>
-function holeOrderId() {
+// Security-Fix #3: der Link enthaelt seit Kurzem einen separaten, nicht
+// erratbaren tracking_token (256 Bit Entropie) statt der kurzen internen
+// order_id - /status/{...} akzeptiert nur noch diesen Token. "id"/"order_id"
+// werden als Parameternamen nur noch aus Kompatibilitaet mit evtl. schon
+// verschickten alten Links gelesen (deren Wert inzwischen aber nicht mehr
+// funktioniert, da er die alte kurze order_id enthielt, nicht den neuen
+// Token) - neue Links verwenden den Parameter "token".
+function holeTrackingToken() {
   const params = new URLSearchParams(window.location.search);
-  return params.get("id") || params.get("order_id");
+  return params.get("token") || params.get("id") || params.get("order_id");
 }
 
 function formatiereUhrzeit(datum) {
@@ -156,10 +163,10 @@ function formatiereEuro(zahl) {
 }
 
 async function ladeStatus() {
-  const orderId = holeOrderId();
+  const trackingToken = holeTrackingToken();
   const inhalt = document.getElementById("inhalt");
 
-  if (!orderId) {
+  if (!trackingToken) {
     inhalt.innerHTML = `
       <h1>Kein Bestellzettel gefunden</h1>
       <p class="unterzeile">Der Link scheint unvollständig zu sein. Bitte nutze den Link, den du direkt nach deiner Bestellung erhalten hast.</p>
@@ -168,7 +175,7 @@ async function ladeStatus() {
   }
 
   try {
-    const res = await fetch(`${BACKEND_URL}/status/${orderId}`);
+    const res = await fetch(`${BACKEND_URL}/status/${trackingToken}`);
     if (!res.ok) {
       inhalt.innerHTML = `
         <h1>Bestellung nicht gefunden</h1>

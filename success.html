@@ -103,9 +103,14 @@
 <script src="config.js"></script>
 <script>
   const params = new URLSearchParams(window.location.search);
+  // order_id bleibt rein zur Anzeige/Referenz (z.B. bei telefonischer
+  // Rueckfrage) - fuer den Tracking-Link und den Status-Abruf unten
+  // zaehlt seit Security-Fix #3 ausschliesslich der separate, nicht
+  // erratbare tracking_token (siehe /status/{token}).
   const orderId = params.get("order_id");
-  if (orderId) {
-    document.getElementById("tracking-link").href = `verfolgen.html?id=${orderId}`;
+  const trackingToken = params.get("token");
+  if (trackingToken) {
+    document.getElementById("tracking-link").href = `verfolgen.html?token=${trackingToken}`;
   }
 
   // Zeigt den Hinweis auf die versendete Bestätigungs-E-Mail, sobald die
@@ -120,9 +125,9 @@
   // aus (kein Netzwerk), bleibt die Zeile einfach ausgeblendet; der Rest der
   // Seite funktioniert unverändert.
   async function zeigeEmailHinweis(versuch) {
-    if (!orderId) return;
+    if (!trackingToken) return;
     try {
-      const res = await fetch(`${BACKEND_URL}/status/${orderId}`);
+      const res = await fetch(`${BACKEND_URL}/status/${trackingToken}`);
       if (!res.ok) throw new Error("Bestellung noch nicht abrufbar");
       const daten = await res.json();
       if (!daten.email_maskiert) return;

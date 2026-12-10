@@ -189,6 +189,29 @@ def init_db():
     if "treue_rabatt_betrag" not in vorhandene_spalten:
         conn.execute("ALTER TABLE bestellungen ADD COLUMN treue_rabatt_betrag REAL NOT NULL DEFAULT 0")
 
+    # Migration: Security-Fix #3 (siehe Security-Audit) - separate, kryptografisch
+    # zufaellige Tracking-ID fuer die OEFFENTLICHE Bestellverfolgung (/status/...).
+    # Die bisherige kurze order_id (8 Hex-Zeichen, nur 32 Bit Entropie) bleibt
+    # unveraendert die sichtbare interne Bestellnummer (Dashboard, Bon,
+    # Mail-Betreff usw.) - oeffentlich abrufbar ist /status/... ab sofort
+    # ausschliesslich ueber diesen neuen Token (256 Bit, secrets.token_urlsafe()),
+    # nie mehr ueber die order_id allein. Rein additiv: bestehende Bestellungen
+    # bleiben vollstaendig erhalten. Jede Zeile OHNE Token (alle vor diesem Fix
+    # angelegten Bestellungen) bekommt unten sofort rueckwirkend einen eigenen,
+    # einmaligen Token zugewiesen - bewusst KEINE Uebergangsloesung, bei der die
+    # alte kurze ID weiterhin dauerhaft oeffentlich funktionieren wuerde.
+    if "tracking_token" not in vorhandene_spalten:
+        conn.execute("ALTER TABLE bestellungen ADD COLUMN tracking_token TEXT")
+    for zeile in conn.execute("SELECT id FROM bestellungen WHERE tracking_token IS NULL").fetchall():
+        conn.execute(
+            "UPDATE bestellungen SET tracking_token = ? WHERE id = ?",
+            (secrets.token_urlsafe(32), zeile["id"]),
+        )
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_bestellungen_tracking_token
+        ON bestellungen(tracking_token)
+    """)
+
     # Kundenkonten.
     conn.execute("""
         CREATE TABLE IF NOT EXISTS kunden (
@@ -443,16 +466,35 @@ PASSWORT_AENDERN_RATE_LIMIT_FENSTER = timedelta(minutes=15)
 DASHBOARD_LOGIN_RATE_LIMIT_MAX = 10
 DASHBOARD_LOGIN_RATE_LIMIT_FENSTER = timedelta(minutes=15)
 
+# Oeffentliche Statusabfrage (/status/{token}, Security-Fix #3): grosszuegig
+# genug, dass ein einzelner Kunde seine eigene Bestellung beliebig oft
+# nachladen kann (verfolgen.html pollt alle 8s, success.html sogar noch
+# haeufiger mit Backoff) - gezaehlt werden ausschliesslich nicht existierende
+# Tokens (echtes Durchprobieren), nie ein gueltiger, nur noch unbezahlter
+# Token. Die eigentliche Absicherung ist ohnehin die Tokenlaenge (256 Bit);
+# dieses Limit ist zusaetzliche Haertung.
+STATUS_RATE_LIMIT_IP_MAX = 30
+STATUS_RATE_LIMIT_IP_FENSTER = timedelta(minutes=15)
+
 
 def neue_bestellungs_id() -> str:
     return uuid.uuid4().hex[:8]
+
+
+def neue_tracking_token() -> str:
+    """Kryptografisch zufaelliger Tracking-Token fuer die OEFFENTLICHE
+    Bestellverfolgung (Security-Fix #3). secrets.token_urlsafe(32) liefert 256
+    Bit Entropie (deutlich mehr als die geforderten mindestens 128 Bit) und ist
+    voellig unabhaengig von der kurzen order_id - enthaelt keinerlei
+    Kundendaten und ist aus keinem anderen Wert ableitbar."""
+    return secrets.token_urlsafe(32)
 
 
 def jetzt_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def bestellung_speichern(bestellung: "Bestellung", status: str, kunde_id: int, order_id: str, rabatt_info: Optional[dict] = None) -> str:
+def bestellung_speichern(bestellung: "Bestellung", status: str, kunde_id: int, order_id: str, tracking_token: str, rabatt_info: Optional[dict] = None) -> str:
     # kunde_id ist seit der Konto-Pflicht (Schritt 5) bei jeder neuen Bestellung
     # verpflichtend und stammt ausschließlich aus der serverseitig geprüften Session
     # der aufrufenden Endpunkte (/bestellen, /checkout-session) - niemals vom Client.
@@ -478,8 +520,8 @@ def bestellung_speichern(bestellung: "Bestellung", status: str, kunde_id: int, o
     conn = get_db()
     conn.execute(
         """INSERT INTO bestellungen
-           (id, erstellt_um, name, telefon, adresse, hinweis, artikel_json, gesamt, zahlung, status, bestellart, email, kunde_id, rabatt_typ, rabatt_betrag, online_rabatt_betrag, treue_rabatt_betrag)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           (id, erstellt_um, name, telefon, adresse, hinweis, artikel_json, gesamt, zahlung, status, bestellart, email, kunde_id, rabatt_typ, rabatt_betrag, online_rabatt_betrag, treue_rabatt_betrag, tracking_token)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             order_id,
             jetzt_iso(),
@@ -498,6 +540,7 @@ def bestellung_speichern(bestellung: "Bestellung", status: str, kunde_id: int, o
             gesamt_rabatt,
             online_betrag,
             treue_betrag,
+            tracking_token,
         ),
     )
     conn.commit()
@@ -885,7 +928,10 @@ def artikel_text_liste(artikel_liste) -> str:
     return "\n".join(zeilen)
 
 
-def sende_bestellbestaetigung(empfaenger_email: str, name: str, order_id: str, bestellart: str, artikel_liste, gesamt: float) -> None:
+def sende_bestellbestaetigung(empfaenger_email: str, name: str, order_id: str, bestellart: str, artikel_liste, gesamt: float, tracking_token: str) -> None:
+    # order_id bleibt die sichtbare Bestellnummer (Betreff, "Bestellnummer:"-Zeile) -
+    # der oeffentliche Tracking-Link verwendet seit Security-Fix #3 ausschliesslich
+    # den separaten, nicht erratbaren tracking_token (siehe /status/{token}).
     bestellart_text = "Abholung" if bestellart == "abholung" else "Lieferung"
     gesamt_text = f"{gesamt:.2f}".replace(".", ",")
     betreff = f"Deine Bestellung bei Pizzeria Pinocchio (#{order_id})"
@@ -898,16 +944,18 @@ def sende_bestellbestaetigung(empfaenger_email: str, name: str, order_id: str, b
         f"Gesamt: {gesamt_text} €\n\n"
         f"Wir bestätigen dir die voraussichtliche {'Abholzeit' if bestellart == 'abholung' else 'Lieferzeit'} "
         f"in Kürze per E-Mail. Du kannst deine Bestellung außerdem jederzeit hier verfolgen:\n"
-        f"{SITE_URL}/verfolgen.html?id={order_id}\n\n"
+        f"{SITE_URL}/verfolgen.html?token={tracking_token}\n\n"
         f"Bei Fragen erreichst du uns unter 02595 7688.\n\n"
         f"Pizzeria Pinocchio"
     )
     sende_email(empfaenger_email, betreff, text)
 
 
-def sende_eta_bestaetigung(empfaenger_email: str, name: str, order_id: str, bestellart: str, eta_minuten: int, fertig_um: datetime) -> None:
+def sende_eta_bestaetigung(empfaenger_email: str, name: str, order_id: str, bestellart: str, eta_minuten: int, fertig_um: datetime, tracking_token: str) -> None:
     """Schickt die zweite Bestätigungsmail, sobald das Restaurant die Zeit
-    gesetzt hat. Der Haupttext folgt exakt dem vorgegebenen Wortlaut."""
+    gesetzt hat. Der Haupttext folgt exakt dem vorgegebenen Wortlaut. order_id
+    bleibt die sichtbare Bestellnummer im Betreff; der Tracking-Link verwendet
+    seit Security-Fix #3 ausschliesslich den separaten tracking_token."""
     ist_abholung = bestellart == "abholung"
     uhrzeit_text = fertig_um.strftime("%H:%M")
     if ist_abholung:
@@ -925,7 +973,7 @@ def sende_eta_bestaetigung(empfaenger_email: str, name: str, order_id: str, best
         f"Hallo {name},\n\n"
         f"{haupttext}\n\n"
         f"Du kannst den Status auch jederzeit hier verfolgen:\n"
-        f"{SITE_URL}/verfolgen.html?id={order_id}\n\n"
+        f"{SITE_URL}/verfolgen.html?token={tracking_token}\n\n"
         f"Bei Fragen erreichst du uns unter 02595 7688.\n\n"
         f"Pizzeria Pinocchio"
     )
@@ -1764,8 +1812,11 @@ def bestellen(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe_kunden
 
     # order_id wird hier (statt erst in bestellung_speichern()) erzeugt, weil eine
     # evtl. Treuebonus-Reservierung in berechne_bestellung() bereits atomar an
-    # diese order_id gebunden wird (siehe treue_bonus_reservieren()).
+    # diese order_id gebunden wird (siehe treue_bonus_reservieren()). tracking_token
+    # (Security-Fix #3) wird unabhaengig davon direkt mit erzeugt - er dient nur der
+    # OEFFENTLICHEN Statusabfrage und hat mit der Rabatt-/Treue-Logik nichts zu tun.
     order_id = neue_bestellungs_id()
+    tracking_token = neue_tracking_token()
     finale_artikel, endsumme, fehler, rabatt_info = berechne_bestellung(bestellung, kunde, order_id=order_id)
     if fehler:
         print("❌ Bestellung abgelehnt:", fehler)
@@ -1778,7 +1829,8 @@ def bestellen(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe_kunden
     # aus einem vom Client mitgeschickten Feld, ein solches existiert im Bestellung-
     # Modell auch gar nicht. rabatt_info kommt ausschließlich aus berechne_bestellung(),
     # niemals vom Client.
-    bestellung_speichern(bestellung, status="eingegangen", kunde_id=kunde["id"], order_id=order_id, rabatt_info=rabatt_info)
+    bestellung_speichern(bestellung, status="eingegangen", kunde_id=kunde["id"], order_id=order_id,
+                          tracking_token=tracking_token, rabatt_info=rabatt_info)
 
     print("✅ Neue Bestellung akzeptiert:", order_id)
     print("Name:", bestellung.name)
@@ -1793,9 +1845,9 @@ def bestellen(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe_kunden
 
     print("Gesamt:", endsumme, "€")
 
-    sende_bestellbestaetigung(bestellung.email, bestellung.name, order_id, bestellung.bestellart, bestellung.artikel, endsumme)
+    sende_bestellbestaetigung(bestellung.email, bestellung.name, order_id, bestellung.bestellart, bestellung.artikel, endsumme, tracking_token)
 
-    return {"status": "ok", "order_id": order_id, "tracking_url": f"verfolgen.html?id={order_id}"}
+    return {"status": "ok", "order_id": order_id, "tracking_url": f"verfolgen.html?token={tracking_token}"}
 
 
 # ===== STRIPE: CHECKOUT SESSION ERSTELLEN =====
@@ -1816,6 +1868,7 @@ def checkout_session(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe
     # berechne_bestellung() Online-Rabatt und Treuebonus serverseitig prüfen und
     # berechnen kann - niemals anhand von Client-Angaben.
     order_id = neue_bestellungs_id()
+    tracking_token = neue_tracking_token()
     finale_artikel, endsumme, fehler, rabatt_info = berechne_bestellung(bestellung, kunde, order_id=order_id)
     if fehler:
         return {"status": "error", "message": fehler}
@@ -1846,7 +1899,8 @@ def checkout_session(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe
     # bleibt sie unbezahlt (abgebrochener Checkout), gibt
     # treue_reservierung_stale_freigeben() sie nach Ablauf des Timeouts automatisch
     # wieder frei, siehe dortiger Kommentar.
-    bestellung_speichern(bestellung, status="warte_auf_zahlung", kunde_id=kunde["id"], order_id=order_id, rabatt_info=rabatt_info)
+    bestellung_speichern(bestellung, status="warte_auf_zahlung", kunde_id=kunde["id"], order_id=order_id,
+                          tracking_token=tracking_token, rabatt_info=rabatt_info)
 
     try:
         session = stripe.checkout.Session.create(
@@ -1863,7 +1917,10 @@ def checkout_session(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe
                 "quantity": 1,
             }],
             mode="payment",
-            success_url=f"{SITE_URL}/success.html?order_id={order_id}&session_id={{CHECKOUT_SESSION_ID}}",
+            # order_id bleibt zur Anzeige/Referenz in der URL (z.B. falls der Kunde
+            # telefonisch Kontakt aufnimmt); fuer den eigentlichen Status-Abruf/Tracking-
+            # Link auf success.html zaehlt seit Security-Fix #3 ausschliesslich token.
+            success_url=f"{SITE_URL}/success.html?order_id={order_id}&token={tracking_token}&session_id={{CHECKOUT_SESSION_ID}}",
             cancel_url=f"{SITE_URL}/#bestellen",
             metadata={
                 "order_id": order_id,
@@ -1949,7 +2006,7 @@ async def stripe_webhook(request: Request):
             if zeile is not None and neu_uebergegangen:
                 sende_bestellbestaetigung(
                     zeile["email"], zeile["name"], order_id, zeile["bestellart"],
-                    json.loads(zeile["artikel_json"]), zeile["gesamt"],
+                    json.loads(zeile["artikel_json"]), zeile["gesamt"], zeile["tracking_token"],
                 )
 
         print("✅ Zahlung eingegangen!", order_id or "")
@@ -1977,15 +2034,40 @@ def maskiere_email(email: str) -> str:
 
 
 # ===== ÖFFENTLICH: STATUS EINER BESTELLUNG (für verfolgen.html) =====
-@app.get("/status/{order_id}")
-def bestell_status(order_id: str):
+# Security-Fix #3: nicht mehr ueber die kurze order_id (nur 32 Bit Entropie,
+# uuid4().hex[:8]) erreichbar, sondern ausschliesslich ueber den separaten,
+# kryptografisch zufaelligen tracking_token (256 Bit, siehe neue_tracking_token()
+# und die additive DB-Migration in init_db()). Die order_id selbst bleibt
+# unveraendert die sichtbare interne Bestellnummer (Dashboard, Bon, Mails),
+# ist aber ab sofort allein nicht mehr ausreichend, um den oeffentlichen Status
+# abzurufen. Zusaetzlich rate-limited nach IP: gezaehlt wird dabei bewusst NUR
+# ein nicht existierender Token (echte Brute-Force-Indikation) - ein gueltiger
+# Token, dessen Bestellung noch auf die Stripe-Zahlung wartet, zaehlt NICHT als
+# Fehlversuch, sonst wuerde success.html mit seinem eigenen, legitimen
+# Polling (siehe dort) versehentlich sich selbst aussperren.
+@app.get("/status/{token}")
+def bestell_status(token: str, request: Request):
+    # Reihenfolge ist hier bewusst wichtig: zuerst nachschauen, ob der Token
+    # UEBERHAUPT gueltig ist, und das Rate Limit nur im Fehlerfall auswerten/
+    # aufzeichnen. So wird ein gueltiger Token NIE durch eine IP-Sperre blockiert,
+    # egal wie viele falsche Tokens zuvor von derselben IP kamen (z.B. ein
+    # geteiltes Firmen-/Mobilfunknetz) - verfolgen.html/success.html koennen sich
+    # dadurch mit ihrem eigenen, legitimen Polling niemals selbst aussperren.
+    # Nur das FINDEN eines gueltigen Tokens per Durchprobieren bleibt begrenzt.
     conn = get_db()
     row = conn.execute(
-        "SELECT * FROM bestellungen WHERE id = ?", (order_id,)
+        "SELECT * FROM bestellungen WHERE tracking_token = ?", (token,)
     ).fetchone()
     conn.close()
 
-    if row is None or row["status"] == "warte_auf_zahlung":
+    if row is None:
+        ip = echte_client_ip(request)
+        schluessel = f"status_abfrage:ip:{ip}"
+        rate_limit_pruefen(schluessel, STATUS_RATE_LIMIT_IP_MAX, STATUS_RATE_LIMIT_IP_FENSTER)
+        rate_limit_ereignis_aufzeichnen(schluessel)
+        raise HTTPException(status_code=404, detail="Bestellung nicht gefunden")
+
+    if row["status"] == "warte_auf_zahlung":
         raise HTTPException(status_code=404, detail="Bestellung nicht gefunden")
 
     return {
@@ -2070,7 +2152,7 @@ def dashboard_eta_setzen(order_id: str, eingabe: EtaEingabe, user: str = Depends
         # Zweite Bestätigungsmail: Zeit ist jetzt vom Restaurant bestätigt. Wird durch
         # den Guard oben garantiert nur noch genau einmal pro Bestellung verschickt.
         fertig_um = datetime.now(timezone.utc).astimezone(BERLIN_TZ) + timedelta(minutes=eingabe.eta_minuten)
-        sende_eta_bestaetigung(row["email"], row["name"], order_id, row["bestellart"], eingabe.eta_minuten, fertig_um)
+        sende_eta_bestaetigung(row["email"], row["name"], order_id, row["bestellart"], eingabe.eta_minuten, fertig_um, row["tracking_token"])
 
     return {"status": "ok"}
 
