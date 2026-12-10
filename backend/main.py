@@ -96,10 +96,23 @@ DUMMY_PASSWORT_HASH = bcrypt.hashpw(b"dummy-passwort-fuer-konstante-antwortzeit"
 security = HTTPBasic()
 
 
-def pruefe_dashboard_login(credentials: HTTPBasicCredentials = Depends(security)):
+def pruefe_dashboard_login(request: Request, credentials: HTTPBasicCredentials = Depends(security)):
+    # Rate Limiting VOR der eigentlichen Pruefung: ein IP, das gerade gesperrt ist,
+    # bekommt sofort 429 - ohne dass ueberhaupt erst (nutzlos) die Zugangsdaten
+    # verglichen werden. HTTPBasic-Zugangsdaten werden vom Browser bei JEDEM
+    # Request automatisch mitgeschickt (auch beim normalen 10s-Polling der
+    # Bestellliste) - gezaehlt werden deshalb bewusst NUR fehlgeschlagene
+    # Versuche (siehe rate_limit_ereignis_aufzeichnen() unten), nie erfolgreiche,
+    # sonst wuerde das ganz normale Dashboard-Polling versehentlich selbst gegen
+    # das eigene Limit laufen.
+    ip = echte_client_ip(request)
+    schluessel = f"dashboard_login:ip:{ip}"
+    rate_limit_pruefen(schluessel, DASHBOARD_LOGIN_RATE_LIMIT_MAX, DASHBOARD_LOGIN_RATE_LIMIT_FENSTER)
+
     richtiger_user = secrets.compare_digest(credentials.username, DASHBOARD_USER)
     richtiges_passwort = secrets.compare_digest(credentials.password, DASHBOARD_PASSWORD)
     if not (richtiger_user and richtiges_passwort):
+        rate_limit_ereignis_aufzeichnen(schluessel)
         raise HTTPException(
             status_code=401,
             detail="Falscher Benutzername oder Passwort",
@@ -293,11 +306,142 @@ def init_db():
         )
     """)
 
+    # ===== Rate Limiting / Brute-Force-Schutz (siehe rate_limit_pruefen() unten) =====
+    # Jede Zeile ist ein einzelnes gezaehltes Ereignis (z.B. ein fehlgeschlagener
+    # Loginversuch) zu einem Schluessel (z.B. "login:ip:1.2.3.4" oder
+    # "login:email:max@beispiel.de"). Die Pruefung zaehlt nur noch Zeilen
+    # innerhalb eines gleitenden Zeitfensters - aeltere Ereignisse fallen von
+    # selbst aus der Zaehlung, eine Sperre loest sich dadurch automatisch wieder
+    # (temporaer, nie dauerhaft). Bewusst keine externe Infrastruktur (z.B.
+    # Redis): dieselbe SQLite-Datei, die der Dienst ohnehin schon fuer alles
+    # andere nutzt, reicht fuer dieses Projekt vollkommen aus.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS rate_limit_ereignisse (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            schluessel TEXT NOT NULL,
+            zeitpunkt TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_rate_limit_schluessel_zeitpunkt
+        ON rate_limit_ereignisse(schluessel, zeitpunkt)
+    """)
+
     conn.commit()
     conn.close()
 
 
 init_db()
+
+
+# ===== RATE LIMITING / BRUTE-FORCE-SCHUTZ =====
+# Siehe Tabellenkommentar in init_db() oben. Eine einzelne, generische
+# Pruef-/Aufzeichnungsfunktion wird an allen betroffenen Endpunkten
+# (Login, Registrierung, Resend-Verification, Passwortaenderung,
+# Dashboard-Login) mit jeweils eigenem Schluessel/Limit/Fenster verwendet.
+
+
+def echte_client_ip(request: Request) -> str:
+    """Ermittelt die tatsaechliche Client-IP sicher hinter dem geplanten
+    Render-Reverse-Proxy (ein einzelner Render Web Service, siehe
+    Hosting-Architektur-Pruefung) - X-Forwarded-For NIEMALS blind von vorn
+    uebernehmen, da ein Client diesen Header selbst beliebig mitschicken kann!
+    Render selbst haengt die tatsaechlich bei IHM ankommende Verbindungs-IP
+    als LETZTEN (rechtesten) Eintrag an den Header an - alles links davon kann
+    vom Client frei erfunden sein. Nur der letzte Eintrag ist deshalb
+    vertrauenswuerdig. Steht spaeter zusaetzlich noch ein weiterer Proxy/CDN
+    vor Render, muss diese Funktion entsprechend angepasst werden (dann waere
+    der echte Client-Eintrag nicht mehr der letzte, sondern der vorletzte usw.).
+
+    Ohne X-Forwarded-For-Header (z.B. lokale Entwicklung, direkter
+    Uvicorn-Zugriff ohne Proxy davor) wird auf request.client.host
+    zurueckgefallen."""
+    xff = request.headers.get("x-forwarded-for")
+    if xff:
+        teile = [t.strip() for t in xff.split(",") if t.strip()]
+        if teile:
+            return teile[-1]
+    client = request.client
+    return client.host if client else "unbekannt"
+
+
+def rate_limit_pruefen(schluessel: str, max_versuche: int, fenster: timedelta) -> None:
+    """Wirft HTTPException(429), wenn fuer 'schluessel' bereits 'max_versuche'
+    oder mehr Ereignisse innerhalb von 'fenster' aufgezeichnet wurden - sonst
+    passiert nichts (kein Fehler, kein Seiteneffekt). Raeumt dabei beilaeufig
+    abgelaufene Ereignisse DESSELBEN Schluessels auf, damit die Tabelle nicht
+    unbegrenzt waechst (kein separater Cron-Job noetig)."""
+    conn = get_db()
+    jetzt = datetime.now(timezone.utc)
+    fenster_beginn = (jetzt - fenster).isoformat()
+
+    # Aufraeumen: fuer DIESEN Schluessel abgelaufene Ereignisse koennen weg.
+    conn.execute(
+        "DELETE FROM rate_limit_ereignisse WHERE schluessel = ? AND zeitpunkt < ?",
+        (schluessel, fenster_beginn),
+    )
+    anzahl = conn.execute(
+        "SELECT COUNT(*) c FROM rate_limit_ereignisse WHERE schluessel = ? AND zeitpunkt >= ?",
+        (schluessel, fenster_beginn),
+    ).fetchone()["c"]
+    conn.commit()
+    conn.close()
+
+    if anzahl >= max_versuche:
+        raise HTTPException(
+            status_code=429,
+            detail="Zu viele Versuche. Bitte warte einen Moment und versuche es dann erneut.",
+            headers={"Retry-After": str(int(fenster.total_seconds()))},
+        )
+
+
+def rate_limit_ereignis_aufzeichnen(schluessel: str) -> None:
+    """Zeichnet ein einzelnes Ereignis (z.B. einen fehlgeschlagenen Versuch)
+    fuer 'schluessel' mit aktuellem Zeitstempel auf."""
+    conn = get_db()
+    conn.execute(
+        "INSERT INTO rate_limit_ereignisse (schluessel, zeitpunkt) VALUES (?, ?)",
+        (schluessel, datetime.now(timezone.utc).isoformat()),
+    )
+    conn.commit()
+    conn.close()
+
+
+# ---- Konkrete Limits je Endpunkt ----
+# Bewusst grosszuegig genug, dass normale Kunden (ein paar Vertipper, ein
+# Geraetewechsel, ein erneuter Registrierungsversuch) NIE ausgesperrt werden,
+# aber eng genug, um automatisierten Brute-Force/Spam spuerbar zu bremsen.
+# Login: getrennt nach IP (viele verschiedene Konten von einer IP aus) UND nach
+# E-Mail (ein Konto von vielen IPs aus) - nur fehlgeschlagene Versuche zaehlen,
+# ein erfolgreicher Login belastet das Limit nie.
+LOGIN_RATE_LIMIT_IP_MAX = 20
+LOGIN_RATE_LIMIT_IP_FENSTER = timedelta(minutes=15)
+LOGIN_RATE_LIMIT_EMAIL_MAX = 7
+LOGIN_RATE_LIMIT_EMAIL_FENSTER = timedelta(minutes=15)
+
+# Registrierung: reiner Spam-/Massen-Schutz nach IP, zaehlt jeden Versuch.
+REGISTER_RATE_LIMIT_IP_MAX = 8
+REGISTER_RATE_LIMIT_IP_FENSTER = timedelta(minutes=30)
+
+# Resend-Verification: zusaetzlich zur bestehenden, unveraenderten 60-Sekunden-
+# Sperre pro Konto (RESEND_VERIFIKATION_SPERRE) noch ein IP-Limit, das VOR
+# dieser bestehenden Logik greift - verhindert, dass eine IP viele
+# verschiedene (auch nicht existierende) E-Mail-Adressen durchprobiert, ohne
+# die bestehende kontobezogene Sperre zu beruehren.
+RESEND_RATE_LIMIT_IP_MAX = 10
+RESEND_RATE_LIMIT_IP_FENSTER = timedelta(minutes=15)
+
+# Passwortaenderung: nach Konto (kunde_id), da der Endpunkt ohnehin nur
+# eingeloggt erreichbar ist - zaehlt jeden Versuch (Spam-Schutz UND bremst
+# nebenbei das Erraten des aktuellen Passworts einer gekaperten Session).
+PASSWORT_AENDERN_RATE_LIMIT_MAX = 6
+PASSWORT_AENDERN_RATE_LIMIT_FENSTER = timedelta(minutes=15)
+
+# Dashboard-Login: nur EIN gemeinsames Konto schuetzt die komplette
+# Kuechen-Oberflaeche - striktes IP-Limit, zaehlt nur fehlgeschlagene Versuche
+# (siehe Kommentar in pruefe_dashboard_login()).
+DASHBOARD_LOGIN_RATE_LIMIT_MAX = 10
+DASHBOARD_LOGIN_RATE_LIMIT_FENSTER = timedelta(minutes=15)
 
 
 def neue_bestellungs_id() -> str:
@@ -2021,7 +2165,13 @@ def sende_verifikations_email(empfaenger_email: str, vorname: str, token: str) -
 
 
 @app.post("/auth/register")
-def auth_register(eingabe: KontoRegistrierung):
+def auth_register(eingabe: KontoRegistrierung, request: Request):
+    # Rate Limiting zuerst: reiner Spam-/Massen-Schutz nach IP, bevor ueberhaupt
+    # irgendetwas geprueft oder in die DB geschrieben wird.
+    ip = echte_client_ip(request)
+    rate_limit_pruefen(f"register:ip:{ip}", REGISTER_RATE_LIMIT_IP_MAX, REGISTER_RATE_LIMIT_IP_FENSTER)
+    rate_limit_ereignis_aufzeichnen(f"register:ip:{ip}")
+
     vorname = (eingabe.vorname or "").strip()
     nachname = (eingabe.nachname or "").strip()
     # E-Mail serverseitig normalisieren (trimmen + lowercase), damit dieselbe Adresse
@@ -2147,7 +2297,14 @@ RESEND_NEUTRALE_ANTWORT = {
 
 
 @app.post("/auth/resend-verification")
-def auth_resend_verification(eingabe: ErneutVerifizieren):
+def auth_resend_verification(eingabe: ErneutVerifizieren, request: Request):
+    # Zusaetzliches IP-Limit VOR der bestehenden, unveraenderten kontobezogenen
+    # 60-Sekunden-Sperre (siehe RESEND_VERIFIKATION_SPERRE weiter unten) -
+    # verhindert, dass eine IP viele verschiedene E-Mail-Adressen durchprobiert.
+    ip = echte_client_ip(request)
+    rate_limit_pruefen(f"resend:ip:{ip}", RESEND_RATE_LIMIT_IP_MAX, RESEND_RATE_LIMIT_IP_FENSTER)
+    rate_limit_ereignis_aufzeichnen(f"resend:ip:{ip}")
+
     email = (eingabe.email or "").strip().lower()
     if not EMAIL_REGEX.match(email):
         raise HTTPException(status_code=400, detail="Bitte gib eine gültige E-Mail-Adresse an.")
@@ -2195,9 +2352,21 @@ class KontoLogin(BaseModel):
 
 
 @app.post("/auth/login")
-def auth_login(eingabe: KontoLogin, response: Response):
+def auth_login(eingabe: KontoLogin, response: Response, request: Request):
     email = (eingabe.email or "").strip().lower()
     passwort = eingabe.passwort or ""
+
+    # Rate Limiting VOR der eigentlichen Pruefung: getrennt nach IP (viele
+    # Konten von einer IP aus) und nach E-Mail (ein Konto von vielen IPs aus,
+    # z.B. ein Botnetz). Beide Schluessel existieren unabhaengig voneinander -
+    # eine Sperre des einen blockiert den jeweils anderen Schluessel nicht,
+    # ein Login eines anderen Kontos oder von einer anderen IP bleibt also
+    # moeglich. Gezaehlt werden unten AUSSCHLIESSLICH fehlgeschlagene Versuche,
+    # ein korrekter Login belastet das Limit nicht.
+    ip = echte_client_ip(request)
+    rate_limit_pruefen(f"login:ip:{ip}", LOGIN_RATE_LIMIT_IP_MAX, LOGIN_RATE_LIMIT_IP_FENSTER)
+    if email:
+        rate_limit_pruefen(f"login:email:{email}", LOGIN_RATE_LIMIT_EMAIL_MAX, LOGIN_RATE_LIMIT_EMAIL_FENSTER)
 
     conn = get_db()
     kunde = conn.execute("SELECT * FROM kunden WHERE email = ?", (email,)).fetchone()
@@ -2214,6 +2383,12 @@ def auth_login(eingabe: KontoLogin, response: Response):
     # verrät bewusst nichts anderes als "falsche Zugangsdaten".
     if kunde is None or not passwort_korrekt or kunde["geloescht_um"]:
         conn.close()
+        # Fehlgeschlagener Versuch: zaehlt sowohl fuer die IP als auch (falls
+        # eine E-Mail angegeben wurde) fuer genau dieses Konto - unabhaengig
+        # davon, ob die E-Mail ueberhaupt existiert (verraet also nichts).
+        rate_limit_ereignis_aufzeichnen(f"login:ip:{ip}")
+        if email:
+            rate_limit_ereignis_aufzeichnen(f"login:email:{email}")
         # Bewusst dieselbe Fehlermeldung für "E-Mail unbekannt" und "Passwort falsch" -
         # unterscheidbare Meldungen würden verraten, welche E-Mail-Adressen registriert sind.
         raise HTTPException(status_code=401, detail="E-Mail oder Passwort ist falsch.")
@@ -2554,6 +2729,18 @@ def konto_adresse_als_standard(adresse_id: int, kunde: sqlite3.Row = Depends(pru
 # ===== SICHERHEIT =====
 @app.post("/konto/passwort")
 def konto_passwort_aendern(eingabe: PasswortAenderung, response: Response, kunde: sqlite3.Row = Depends(pruefe_kunden_login)):
+    # Rate Limiting nach Konto (kunde_id kommt bereits geprueft aus der Session -
+    # der Endpunkt ist ohnehin nur eingeloggt erreichbar, ein IP-Limit bringt
+    # hier keinen zusaetzlichen Nutzen). Zaehlt jeden Versuch, nicht nur
+    # fehlgeschlagene - bremst sowohl reinen Spam als auch wiederholtes Raten
+    # des aktuellen Passworts einer evtl. gekaperten Session.
+    rate_limit_pruefen(
+        f"passwort_aendern:konto:{kunde['id']}",
+        PASSWORT_AENDERN_RATE_LIMIT_MAX,
+        PASSWORT_AENDERN_RATE_LIMIT_FENSTER,
+    )
+    rate_limit_ereignis_aufzeichnen(f"passwort_aendern:konto:{kunde['id']}")
+
     aktuelles_passwort = eingabe.aktuelles_passwort or ""
     neues_passwort = eingabe.neues_passwort or ""
     neues_passwort_wiederholen = eingabe.neues_passwort_wiederholen or ""
