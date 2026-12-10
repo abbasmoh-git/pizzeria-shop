@@ -906,15 +906,33 @@ function baueArtikelHtml(gruppen, lieferkosten, zeilenKlasse, extraKlasse) {
   return artikelHtml + lieferHtml;
 }
 
+// Security-Fix: escapeHtml() fuer alle kundenkontrollierten Freitextfelder
+// (Name, Telefon, Adresse, Hinweis), die im Dashboard/Druckzettel per
+// Template-HTML (innerHTML) gerendert werden. Diese Felder werden serverseitig
+// nicht auf HTML-Sicherheit geprueft (nur auf Nicht-Leere bzw. gar nicht), ein
+// Kunde koennte sonst z.B. im Hinweisfeld <script>/<img onerror=...> hinterlegen,
+// das dann im (ueber HTTP-Basic-Auth authentifizierten) Dashboard des Personals
+// ausgefuehrt wuerde. escapeHtml() ersetzt & < > " ' durch ihre HTML-Entities,
+// bevor der Wert in ein Template-Literal eingesetzt wird - der Wert wird dadurch
+// immer nur als Text angezeigt, nie als HTML/Script interpretiert.
+function escapeHtml(wert) {
+  return String(wert)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function baueKontaktHtml(b) {
   let html = `
-    <div class="kontakt-zeile"><i data-feather="phone"></i><span>${b.telefon}</span></div>
+    <div class="kontakt-zeile"><i data-feather="phone"></i><span>${escapeHtml(b.telefon)}</span></div>
   `;
   if (b.bestellart !== "abholung") {
-    html += `<div class="kontakt-zeile"><i data-feather="map-pin"></i><span>${b.adresse}</span></div>`;
+    html += `<div class="kontakt-zeile"><i data-feather="map-pin"></i><span>${escapeHtml(b.adresse)}</span></div>`;
   }
   if (b.hinweis) {
-    html += `<div class="kontakt-zeile hinweis"><i data-feather="message-square"></i><span>${b.hinweis}</span></div>`;
+    html += `<div class="kontakt-zeile hinweis"><i data-feather="message-square"></i><span>${escapeHtml(b.hinweis)}</span></div>`;
   }
   return html;
 }
@@ -952,7 +970,7 @@ function renderNeueKarte(b) {
         <div class="karte-zeit">${formatiereZeit(b.erstellt_um)} Uhr<br>${vorXMinuten(b.erstellt_um)}</div>
       </div>
       <div class="karte-body">
-        <div class="kunde-name">${b.name}</div>
+        <div class="kunde-name">${escapeHtml(b.name)}</div>
         <div class="kontakt-zeilen">${baueKontaktHtml(b)}</div>
         <div class="artikel-block">
           ${artikelHtml}
@@ -997,7 +1015,7 @@ function renderZubereitungsKarte(b) {
         <div class="karte-zeit">${formatiereZeit(b.erstellt_um)} Uhr<br>${vorXMinuten(b.erstellt_um)}</div>
       </div>
       <div class="karte-body">
-        <div class="kunde-name">${b.name}</div>
+        <div class="kunde-name">${escapeHtml(b.name)}</div>
         <div class="kontakt-zeilen">${baueKontaktHtml(b)}</div>
         <div class="artikel-block">
           ${artikelHtml}
@@ -1147,10 +1165,10 @@ function druckeBestellung(b, etaMinuten) {
     <div class="druck-unterzeile">Bestellung #${b.order_id}<br>Bestellt am ${formatiereDatum(b.erstellt_um)}, ${formatiereZeit(b.erstellt_um)} Uhr &middot; gedruckt um ${formatiereZeit(jetzt.toISOString())} Uhr</div>
     <div class="druck-trennlinie"></div>
     <div class="druck-label">Kunde</div>
-    <div class="druck-zeile"><span>${b.name}</span><span>${istOnlineBezahlt ? 'Online bezahlt' : 'Barzahlung'}</span></div>
-    <div class="druck-zeile"><span>${b.telefon}</span><span></span></div>
-    ${!istAbholung ? `<div class="druck-zeile"><span>${b.adresse}</span><span></span></div>` : ''}
-    ${b.hinweis ? `<div class="druck-zeile"><span>Hinweis: ${b.hinweis}</span><span></span></div>` : ''}
+    <div class="druck-zeile"><span>${escapeHtml(b.name)}</span><span>${istOnlineBezahlt ? 'Online bezahlt' : 'Barzahlung'}</span></div>
+    <div class="druck-zeile"><span>${escapeHtml(b.telefon)}</span><span></span></div>
+    ${!istAbholung ? `<div class="druck-zeile"><span>${escapeHtml(b.adresse)}</span><span></span></div>` : ''}
+    ${b.hinweis ? `<div class="druck-zeile"><span>Hinweis: ${escapeHtml(b.hinweis)}</span><span></span></div>` : ''}
     <div class="druck-trennlinie"></div>
     <div class="druck-label">Artikel</div>
     ${artikelHtml}
