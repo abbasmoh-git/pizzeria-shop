@@ -680,6 +680,13 @@ def bestelldaten_validieren(bestellung: "Bestellung") -> Optional[str]:
     der Adresse (liefergebiet_bestimmen(), siehe berechne_bestellung()) bleibt
     unveraendert massgeblich - diese Funktion laeuft lediglich VOR ihr."""
     telefon = (bestellung.telefon or "").strip()
+    # Schritt 7/12: eine komplett leere Telefonnummer wurde bisher akzeptiert, da
+    # TELEFON_REGEX auch 0 Zeichen erlaubt (nur das Frontend-Formular erzwingt das
+    # Feld clientseitig). Auf Wunsch jetzt als Pflichtfeld auch serverseitig
+    # durchgesetzt - eigene Fehlermeldung, damit sie sich von einer ungueltigen
+    # Formatierung unterscheidet.
+    if not telefon:
+        return "Bitte gib eine Telefonnummer an."
     if not TELEFON_REGEX.match(telefon):
         return "Bitte gib eine gültige Telefonnummer an."
     bestellung.telefon = telefon
@@ -877,6 +884,13 @@ def berechne_bestellung(bestellung: "Bestellung", kunde: Optional[sqlite3.Row] =
     fehler = bestellart_fehler(bestellung)
     if fehler:
         return None, None, fehler, None
+
+    # Schritt 7/12: ein leerer Warenkorb wurde bisher klaglos akzeptiert (Preissumme
+    # einer leeren Liste ist 0.0, passt zum mitgeschickten gesamt=0) - echter Fehler,
+    # hier gefunden und behoben. Keine neue Geschaeftslogik, nur die fehlende
+    # Mindestvoraussetzung "mindestens ein Artikel" nachgetragen.
+    if not bestellung.artikel:
+        return None, None, "Der Warenkorb ist leer.", None
 
     artikel_summe = 0.0
     for artikel in bestellung.artikel:
