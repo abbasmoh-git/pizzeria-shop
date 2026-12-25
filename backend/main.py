@@ -60,8 +60,51 @@ STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "whsec_HIER_WEBHOOK_S
 SITE_URL = os.getenv("SITE_URL", "http://localhost:5500")
 
 # ===== DASHBOARD-ZUGANG (fürs Bestell-Dashboard) =====
-DASHBOARD_USER = os.getenv("DASHBOARD_USER", "pinocchio")
-DASHBOARD_PASSWORD = os.getenv("DASHBOARD_PASSWORD", "bitte_in_env_aendern")
+# Sicherheitsmassnahme vor dem ersten oeffentlichen (Render-)Deployment: kein
+# stiller Fallback mehr auf die frueheren, im Quellcode sichtbaren Standardwerte
+# ("pinocchio" / "bitte_in_env_aendern") - fehlen DASHBOARD_USER/DASHBOARD_PASSWORD,
+# sind sie leer, oder enthalten sie noch genau diese unsicheren Standardwerte,
+# startet das Backend gar nicht erst (RuntimeError beim Import/Start). Betrifft nur
+# den Fall fehlender/unsicherer Werte: wer lokal (wie bisher) eigene Werte in
+# backend/.env gesetzt hat, ist davon nicht betroffen und startet unveraendert.
+_DASHBOARD_UNSICHERE_STANDARDWERTE = {"pinocchio", "bitte_in_env_aendern"}
+DASHBOARD_USER = os.getenv("DASHBOARD_USER", "").strip()
+DASHBOARD_PASSWORD = os.getenv("DASHBOARD_PASSWORD", "").strip()
+if (
+    not DASHBOARD_USER
+    or not DASHBOARD_PASSWORD
+    or DASHBOARD_USER in _DASHBOARD_UNSICHERE_STANDARDWERTE
+    or DASHBOARD_PASSWORD in _DASHBOARD_UNSICHERE_STANDARDWERTE
+):
+    raise RuntimeError(
+        "DASHBOARD_USER/DASHBOARD_PASSWORD fehlen, sind leer oder enthalten einen "
+        "unsicheren Standardwert. Bitte beide in der .env (lokal) bzw. in den "
+        "Environment Variables (Render) auf eigene, sichere Werte setzen. Start "
+        "abgebrochen."
+    )
+
+# ===== STAGING-ZUGANGSBESCHRAENKUNG (optional, fuers Render-Testdeployment) =====
+# Bei STAGING_MODE=true duerfen ausschliesslich die in STAGING_ERLAUBTE_TESTER
+# gelisteten E-Mail-Adressen (kommagetrennt) neue Kundenkonten registrieren oder
+# Bestellungen/Checkout-Sessions ausloesen - durchgesetzt sowohl in /auth/register
+# als auch in /bestellen und /checkout-session. Die Pruefung in /bestellen und
+# /checkout-session verwendet die E-Mail des bereits eingeloggten Kunden, nicht
+# nur den Registrierungszeitpunkt - ein BESTANDSkonto mit nicht gelisteter E-Mail
+# kann die Beschraenkung dadurch nicht umgehen. Standardmaessig (STAGING_MODE
+# nicht gesetzt oder nicht "true") komplett deaktiviert - lokaler Betrieb bleibt
+# dadurch unveraendert. Spaeter jederzeit per Environment Variable abschaltbar
+# (STAGING_MODE=false oder Variable entfernen), ohne Codeaenderung.
+STAGING_MODE = os.getenv("STAGING_MODE", "false").strip().lower() == "true"
+STAGING_ERLAUBTE_TESTER = {
+    e.strip().lower() for e in os.getenv("STAGING_ERLAUBTE_TESTER", "").split(",") if e.strip()
+}
+
+
+def staging_zugang_erlaubt(email: str) -> bool:
+    if not STAGING_MODE:
+        return True
+    return (email or "").strip().lower() in STAGING_ERLAUBTE_TESTER
+
 
 # ===== E-MAIL (Brevo, transaktionale E-Mails) =====
 # Zugangsdaten kommen ausschließlich aus der .env / den Server-Umgebungsvariablen.
@@ -1876,6 +1919,9 @@ def treue_ereignis_eintragen(order_id: str, kunde_id: int) -> None:
 # Bestellungen mit kunde_id=NULL aus der Zeit davor bleiben unverändert erhalten.
 @app.post("/bestellen")
 def bestellen(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe_kunden_login)):
+    if not staging_zugang_erlaubt(kunde["email"]):
+        raise HTTPException(status_code=403, detail="Bestellungen sind aktuell auf ausgewählte Tester beschränkt.")
+
     # Name und E-Mail kommen AUSSCHLIESSLICH aus dem serverseitig geprüften Kundenkonto,
     # nicht aus dem Request-Body - ein Client kann sich damit nicht als jemand anderes
     # ausgeben. Telefon und Lieferadresse bleiben vorerst Teil des normalen Formulars.
@@ -1939,6 +1985,9 @@ def bestellen(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe_kunden
 # (Status "warte_auf_zahlung") gespeichert, nicht erst im Webhook.
 @app.post("/checkout-session")
 def checkout_session(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe_kunden_login)):
+    if not staging_zugang_erlaubt(kunde["email"]):
+        raise HTTPException(status_code=403, detail="Bestellungen sind aktuell auf ausgewählte Tester beschränkt.")
+
     # Name und E-Mail kommen AUSSCHLIESSLICH aus dem serverseitig geprüften Kundenkonto,
     # analog zu /bestellen.
     bestellung.name = f"{kunde['vorname']} {kunde['nachname']}".strip()
@@ -2349,6 +2398,9 @@ def auth_register(eingabe: KontoRegistrierung, request: Request):
     # registriert werden kann.
     email = (eingabe.email or "").strip().lower()
     passwort = eingabe.passwort or ""
+
+    if not staging_zugang_erlaubt(email):
+        raise HTTPException(status_code=403, detail="Die Registrierung ist aktuell auf ausgewählte Tester beschränkt.")
 
     if not vorname:
         raise HTTPException(status_code=400, detail="Bitte gib einen Vornamen an.")
