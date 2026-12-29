@@ -293,8 +293,8 @@ body {
    INFO BANNER
 =========================== */
 .info-banner {
-  background: white;
-  border-bottom: 1px solid #f3ebdd;
+  background: #fffaf0;
+  border-bottom: 1px solid #f0ddb8;
   display: flex;
   justify-content: center;
   align-items: center;
@@ -333,14 +333,81 @@ body {
 .info-icon {
   display: flex;
   align-items: center;
-  color: #b7331f;
+  justify-content: center;
+  color: #fff;
+  background: #b7331f;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
-.info-icon svg { width: 22px; height: 22px; }
+.info-icon svg { width: 20px; height: 20px; }
 
 .info-divider {
   width: 1px;
   height: 48px;
   background: #f3ebdd;
+}
+
+/* ===========================
+   WARUM PINOCCHIO
+=========================== */
+.warum-section {
+  background: #fdf6e8;
+  padding: 52px 24px;
+  border-bottom: 1px solid #f0ddb8;
+}
+
+.warum-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 24px;
+}
+
+.warum-card {
+  text-align: center;
+  padding: 8px 12px;
+}
+
+.warum-icon {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 14px;
+  border-radius: 50%;
+  background: #fffaf0;
+  border: 2px solid #e8a938;
+  color: #b7331f;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.warum-icon svg { width: 24px; height: 24px; }
+
+.warum-card h3 {
+  font-family: 'Playfair Display', serif;
+  font-size: 18px;
+  color: #1a1a1a;
+  margin-bottom: 6px;
+}
+
+.warum-card p {
+  color: #6b5f52;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+@media (max-width: 860px) {
+  .warum-inner {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 480px) {
+  .warum-inner {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* ===========================
@@ -355,6 +422,38 @@ body {
 .section-header {
   text-align: center;
   margin-bottom: 36px;
+}
+
+.section-eyebrow {
+  display: block;
+  font-family: 'Caveat', cursive;
+  font-size: 24px;
+  font-weight: 700;
+  color: #b7331f;
+  margin-bottom: 2px;
+}
+
+.section-header-divider {
+  width: 54px;
+  height: 3px;
+  background: #e8a938;
+  border-radius: 2px;
+  margin: 14px auto 16px;
+}
+
+.speisekarte-panel {
+  background: #faf1de;
+  border: 1px solid #f0ddb8;
+  border-radius: 24px;
+  padding: 44px 32px 36px;
+  margin-bottom: 8px;
+}
+
+@media (max-width: 600px) {
+  .speisekarte-panel {
+    padding: 32px 18px 24px;
+    border-radius: 16px;
+  }
 }
 
 /* Speise-Suche */
@@ -553,6 +652,22 @@ body {
   margin-bottom: 24px;
   color: #1a1a1a;
 }
+
+.ornament-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin: 8px auto 32px;
+  max-width: 420px;
+  color: #e8a938;
+}
+.ornament-divider span {
+  flex: 1;
+  height: 1px;
+  background: #e8c98a;
+}
+.ornament-divider svg { width: 9px; height: 9px; fill: #e8a938; }
 
 /* ===========================
    BESTELL LAYOUT
@@ -1101,26 +1216,38 @@ body {
 }
 
 .lieferung-card {
+  position: relative;
   border-radius: 16px;
-  padding: 28px 24px;
+  padding: 32px 24px 28px;
   text-align: center;
   border: 2px solid transparent;
-  transition: transform 0.2s;
+  transition: transform 0.2s, box-shadow 0.2s;
+  overflow: hidden;
+}
+
+.lieferung-card::before {
+  content: "";
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 5px;
 }
 
 .lieferung-card:hover {
-  transform: translateY(-3px);
+  transform: translateY(-4px);
+  box-shadow: 0 10px 24px rgba(0,0,0,0.08);
 }
 
 .innerorts {
   background: linear-gradient(135deg, #fef9f0, #fff3e0);
   border-color: #f0d090;
 }
+.innerorts::before { background: #e8a938; }
 
 .ausserorts {
   background: linear-gradient(135deg, #fef2f2, #ffe8e8);
   border-color: #f0a0a0;
 }
+.ausserorts::before { background: #b7331f; }
 
 .lieferung-icon {
   margin-bottom: 12px;
@@ -1218,24 +1345,75 @@ body {
 /* ===========================
    FOOTER
 =========================== */
+.footer-wave {
+  display: block;
+  width: 100%;
+  height: 40px;
+  line-height: 0;
+  margin-bottom: -1px;
+}
+.footer-wave svg { display: block; width: 100%; height: 40px; }
+.footer-wave svg path { fill: #1a1210; }
+
 .footer {
-  background: #1a1a1a;
+  background: #1a1210;
   color: white;
   text-align: center;
-  padding: 40px 24px;
+  padding: 48px 24px 28px;
 }
 
 .footer-inner {
-  max-width: 800px;
+  max-width: 860px;
   margin: 0 auto;
 }
 
-.footer-logo {
-  font-family: 'Playfair Display', serif;
-  font-size: 22px;
-  font-weight: 700;
+.footer-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 28px;
+  text-align: left;
+}
+
+.footer-brand {
+  text-align: left;
+  flex: 1 1 200px;
+}
+
+.footer-mascot {
+  width: 40px;
+  height: 40px;
+  color: #e8a938;
   margin-bottom: 10px;
+}
+
+.footer-col {
+  flex: 1 1 160px;
+}
+
+.footer-col strong {
+  display: block;
+  color: #e8a938;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  margin-bottom: 10px;
+}
+
+.footer-logo {
+  font-family: 'Pacifico', cursive;
+  font-size: 26px;
+  font-weight: 400;
+  margin-bottom: 2px;
   color: #cf4a2f;
+}
+
+.footer-tagline {
+  color: rgba(255,255,255,0.5);
+  font-size: 13px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
 }
 
 .footer p {
@@ -1244,14 +1422,21 @@ body {
   margin-bottom: 6px;
 }
 
+.footer-divider {
+  height: 1px;
+  background: rgba(232,169,56,0.25);
+  margin: 32px 0 18px;
+}
+
 .footer-copy {
-  margin-top: 16px !important;
+  text-align: center;
+  margin-top: 0 !important;
   font-size: 13px !important;
   color: rgba(255,255,255,0.35) !important;
 }
 
 .footer-links {
-  margin-top: 4px !important;
+  margin-top: 0 !important;
 }
 
 .footer-links a {
