@@ -878,45 +878,6 @@ function speiseSucheLeeren() {
 }
 
 
-// ===== DIASHOW =====
-let diashowAktiv = 0;
-const diashowAnzahl = 6;
-let diashowTimer;
-
-function diashowZeige(index) {
-  const slides = document.querySelectorAll('.diashow-slide');
-  const dots = document.querySelectorAll('.diashow-dot');
-  slides.forEach(s => s.classList.remove('active', 'leaving'));
-  dots.forEach(d => d.classList.remove('active'));
-  diashowAktiv = (index + diashowAnzahl) % diashowAnzahl;
-  slides[diashowAktiv].classList.add('active');
-  if (dots[diashowAktiv]) dots[diashowAktiv].classList.add('active');
-}
-
-function diashowVor(richtung) {
-  clearInterval(diashowTimer);
-  diashowZeige(diashowAktiv + richtung);
-  diashowAutoplay();
-}
-
-function diashowAutoplay() {
-  diashowTimer = setInterval(() => diashowZeige(diashowAktiv + 1), 4000);
-}
-
-function diashowInit() {
-  const container = document.getElementById('diashowDots');
-  if (!container) return;
-  for (let i = 0; i < diashowAnzahl; i++) {
-    const dot = document.createElement('button');
-    dot.className = 'diashow-dot' + (i === 0 ? ' active' : '');
-    dot.onclick = () => { clearInterval(diashowTimer); diashowZeige(i); diashowAutoplay(); };
-    container.appendChild(dot);
-  }
-  diashowAutoplay();
-}
-
-document.addEventListener('DOMContentLoaded', diashowInit);
-
 // ===== ÖFFNUNGSZEITEN =====
 // Die Öffnungszeiten kommen ausschließlich vom Backend (einzige Quelle der
 // Wahrheit, siehe main.py). Hier wird nur angezeigt/gesperrt, nie erneut
