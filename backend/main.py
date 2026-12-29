@@ -12,7 +12,8 @@ import secrets
 import uuid
 import hashlib
 import requests
-import gzip
+import zipfile
+import io
 import tempfile
 import shutil
 import threading
@@ -3074,7 +3075,7 @@ def konto_account_loeschen(eingabe: KontoLoeschung, response: Response, kunde: s
 # Einmal taeglich wird ein konsistenter Snapshot der SQLite-Datenbank erstellt
 # (ueber die eingebaute SQLite-Backup-API via conn.backup(), die - anders als
 # ein einfaches Kopieren der Datei - auch bei gleichzeitigen Schreibzugriffen
-# immer ein korrektes, nicht halb geschriebenes Abbild liefert), per gzip
+# immer ein korrektes, nicht halb geschriebenes Abbild liefert), als ZIP
 # komprimiert und per Brevo-E-Mail an die Absender-Adresse verschickt - bewusst
 # AUSSERHALB der Render-Disk, damit ein Ausfall oder Verlust der Disk nicht
 # automatisch auch die einzige Sicherung mitreisst.
@@ -3120,7 +3121,7 @@ def erstelle_und_pruefe_backup() -> Optional[bytes]:
     """Erstellt einen konsistenten Snapshot der Live-Datenbank, prueft ihn in
     einer separaten temporaeren Datei auf Integritaet und darauf, dass alle
     Tabellen exakt dieselbe Zeilenzahl wie die Live-DB haben. Gibt die
-    gzip-komprimierten Rohdaten zurueck, oder None, wenn eine Pruefung
+    ZIP-komprimierten Rohdaten zurueck, oder None, wenn eine Pruefung
     fehlschlaegt (dann wird kein Backup verschickt)."""
     snapshot_pfad = tempfile.mktemp(suffix=".db", prefix="pinocchio-backup-")
     try:
@@ -3160,14 +3161,21 @@ def erstelle_und_pruefe_backup() -> Optional[bytes]:
 
         with open(snapshot_pfad, "rb") as datei:
             rohdaten = datei.read()
-        return gzip.compress(rohdaten)
+        # Echtes ZIP-Archiv statt gzip: Brevo's Anhang-Upload akzeptiert laut
+        # Dokumentation nur eine feste Liste bekannter Dateiendungen (u.a. zip,
+        # aber kein gz) - ein roher gzip-Stream mit ".gz"-Endung wird von Brevo
+        # mit "Unsupported file format: gz" abgelehnt.
+        zip_puffer = io.BytesIO()
+        with zipfile.ZipFile(zip_puffer, "w", zipfile.ZIP_DEFLATED) as zip_datei:
+            zip_datei.writestr("bestellungen.db", rohdaten)
+        return zip_puffer.getvalue()
     finally:
         if os.path.exists(snapshot_pfad):
             os.remove(snapshot_pfad)
 
 
-def sende_backup_email(gzip_daten: bytes) -> bool:
-    """Verschickt das gzip-komprimierte Backup als E-Mail-Anhang ueber Brevo.
+def sende_backup_email(zip_daten: bytes) -> bool:
+    """Verschickt das gezippte Backup als E-Mail-Anhang ueber Brevo.
     Ein fehlgeschlagener Versand wird nur geloggt, wirft keine Exception nach
     aussen (der Hintergrund-Thread soll dadurch nicht sterben)."""
     if not BACKUP_EMPFAENGER_EMAIL or not BREVO_API_KEY or not MAIL_ABSENDER_ADRESSE:
@@ -3177,7 +3185,7 @@ def sende_backup_email(gzip_daten: bytes) -> bool:
         )
         return False
     heute_text = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    dateiname = f"pinocchio-backup-{heute_text}.db.gz"
+    dateiname = f"pinocchio-backup-{heute_text}.zip"
     try:
         antwort = requests.post(
             "https://api.brevo.com/v3/smtp/email",
@@ -3192,14 +3200,14 @@ def sende_backup_email(gzip_daten: bytes) -> bool:
                 "subject": f"Pinocchio DB-Backup {heute_text}",
                 "textContent": (
                     "Automatisches taegliches Datenbank-Backup im Anhang "
-                    "(gzip-komprimiert). Vor dem Versand erfolgreich auf "
+                    "(als ZIP komprimiert). Vor dem Versand erfolgreich auf "
                     "Integritaet geprueft (PRAGMA integrity_check + "
                     "Zeilenzahl-Abgleich)."
                 ),
                 "attachment": [
                     {
                         "name": dateiname,
-                        "content": base64.b64encode(gzip_daten).decode("ascii"),
+                        "content": base64.b64encode(zip_daten).decode("ascii"),
                     }
                 ],
             },
@@ -3215,13 +3223,13 @@ def sende_backup_email(gzip_daten: bytes) -> bool:
 def _taeglicher_backup_hintergrundlauf() -> None:
     while True:
         try:
-            gzip_daten = erstelle_und_pruefe_backup()
-            if gzip_daten is not None:
-                erfolg = sende_backup_email(gzip_daten)
+            zip_daten = erstelle_und_pruefe_backup()
+            if zip_daten is not None:
+                erfolg = sende_backup_email(zip_daten)
                 print(
                     "Taegliches Backup",
                     "erfolgreich versendet" if erfolg else "Versand fehlgeschlagen",
-                    f"({len(gzip_daten)} Bytes komprimiert)",
+                    f"({len(zip_daten)} Bytes komprimiert)",
                 )
             else:
                 print("Taegliches Backup uebersprungen: Integritaetspruefung fehlgeschlagen")
