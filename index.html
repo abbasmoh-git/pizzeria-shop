@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Pizzeria Pinocchio – Olfen</title>
   <link rel="stylesheet" href="style.css">
-  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;900&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@700;800&family=Caveat:wght@600;700&family=Playfair+Display:wght@700;900&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/feather-icons/4.29.0/feather.min.js"></script>
 </head>
 <body>
@@ -20,7 +20,7 @@
         <li><a href="#kontakt">Kontakt</a></li>
         <li id="nav-konto-aus"><a href="#" class="nav-btn nav-konto-link" onclick="oeffneKontoModal('login'); return false;">Anmelden</a></li>
         <li id="nav-konto-an" style="display:none"><a href="#" class="nav-btn nav-konto-link nav-konto-link-an" onclick="oeffneKontoPanel(); return false;"><i data-feather="user" style="width:15px;height:15px;vertical-align:-2px;margin-right:4px"></i><span id="nav-konto-vorname">Mein Konto</span></a></li>
-        <li><a href="#bestellen-section" class="nav-btn">Jetzt bestellen</a></li>
+        <li><a href="#bestellen-section" class="nav-btn nav-btn-main">Jetzt bestellen</a></li>
       </ul>
       <button class="burger" onclick="toggleMenu()">&#9776;</button>
     </div>
@@ -38,73 +38,28 @@
   <header class="hero">
     <div class="hero-overlay">
       <div class="hero-content">
-        <p class="hero-sub">Willkommen bei</p>
-        <h1>Pizzeria Pinocchio</h1>
-        <p class="hero-ort">Olfen</p>
-        <p class="hero-tagline">Frisch gebacken. Mit Liebe gemacht. Direkt zu dir.</p>
-        <div class="hero-badges">
-          <span class="badge">Lieferung & Abholung</span>
-        </div>
-        <a href="#speisekarte" class="hero-btn">Zur Speisekarte</a>
+          <p class="hero-sub">Willkommen bei</p>
+          <h1>Pinocchio</h1>
+          <p class="hero-ort">Pizzeria · Olfen</p>
+          <p class="hero-tagline">Frisch gebacken. Mit Liebe gemacht. Direkt zu dir.</p>
+          <div class="hero-badges">
+            <span class="badge">Lieferung & Abholung</span>
+          </div>
+          <a href="#speisekarte" class="hero-btn">Zur Speisekarte</a>
       </div>
     </div>
   </header>
 
-  <!-- GERICHTE DIASHOW -->
-  <section class="diashow-section">
-    <div class="diashow-header">
-      <h2>Unsere Gerichte</h2>
-      <p>Frisch aus dem Ofen – täglich für euch zubereitet</p>
+  <div class="hero-divider" aria-hidden="true"><svg viewBox="0 0 1200 60" preserveAspectRatio="none"><path d="M0,0 L0,30 Q150,60 300,30 T600,30 T900,30 T1200,30 L1200,0 Z"/></svg></div>
+
+  <!-- MARKENWELT -->
+  <section class="marken-story">
+    <div class="marken-story-inner">
+      <span class="marken-eyebrow">Mit Liebe gemacht</span>
+      <h2>Von Hand gemacht, mit Herz serviert</h2>
+      <p>Bei uns kommt nichts aus der Tiefkühltruhe: Teig, Soßen und Belag werden jeden Tag frisch zubereitet – nach Rezepten, die bei uns in der Familie liegen. Keine Show, kein Schnickschnack. Einfach ehrliches Handwerk aus Olfen.</p>
+      <span class="marken-story-unterschrift">— Euer Team von Pinocchio</span>
     </div>
-    <div class="diashow-wrapper">
-      <button class="diashow-btn diashow-btn-prev" onclick="diashowVor(-1)">&#10094;</button>
-      <div class="diashow-slides-container">
-        <div class="diashow-slide active">
-          <img src="412116AB-0C9D-4222-A917-977031FAF52A.PNG" alt="Lachs Pizza">
-          <div class="diashow-label">
-            <span class="diashow-kategorie">Feinschmecker</span>
-            <span class="diashow-name">Lachs Pizza</span>
-          </div>
-        </div>
-        <div class="diashow-slide">
-          <img src="B9F41F61-AEA1-4A1F-8788-82944B7CC7ED.PNG" alt="Calzone">
-          <div class="diashow-label">
-            <span class="diashow-kategorie">Klassiker</span>
-            <span class="diashow-name">Calzone</span>
-          </div>
-        </div>
-        <div class="diashow-slide">
-          <img src="C19E8039-31BA-45FB-A40E-9E449CDE0077.PNG" alt="Pizza Rimini">
-          <div class="diashow-label">
-            <span class="diashow-kategorie">Spezial</span>
-            <span class="diashow-name">Pizza Rimini</span>
-          </div>
-        </div>
-        <div class="diashow-slide">
-          <img src="C5B57FA0-94DC-4A46-9A67-67606C066900.PNG" alt="Lasagne">
-          <div class="diashow-label">
-            <span class="diashow-kategorie">Pasta</span>
-            <span class="diashow-name">Lasagne</span>
-          </div>
-        </div>
-        <div class="diashow-slide">
-          <img src="F2F55D7E-1ADA-4859-BC72-63E09448AAE7.PNG" alt="Pizza Salami">
-          <div class="diashow-label">
-            <span class="diashow-kategorie">Klassiker</span>
-            <span class="diashow-name">Pizza Salami</span>
-          </div>
-        </div>
-        <div class="diashow-slide">
-          <img src="F790C848-2793-4988-B583-F413E2914258.PNG" alt="Pizza Vegetaria">
-          <div class="diashow-label">
-            <span class="diashow-kategorie">Vegetarisch</span>
-            <span class="diashow-name">Pizza Vegetaria</span>
-          </div>
-        </div>
-      </div>
-      <button class="diashow-btn diashow-btn-next" onclick="diashowVor(1)">&#10095;</button>
-    </div>
-    <div class="diashow-dots" id="diashowDots"></div>
   </section>
 
   <!-- INFO BANNER -->
@@ -134,12 +89,40 @@
     </div>
   </div>
 
+  <!-- WARUM PINOCCHIO -->
+  <section class="warum-section">
+    <div class="warum-inner">
+      <div class="warum-card">
+        <div class="warum-icon"><i data-feather="sunrise"></i></div>
+        <h3>Täglich frisch</h3>
+        <p>Teig und Soßen entstehen jeden Morgen neu in unserer Küche.</p>
+      </div>
+      <div class="warum-card">
+        <div class="warum-icon"><i data-feather="truck"></i></div>
+        <h3>Schnelle Lieferung</h3>
+        <p>Heiß und pünktlich zu dir nach Hause oder ins Büro.</p>
+      </div>
+      <div class="warum-card">
+        <div class="warum-icon"><i data-feather="heart"></i></div>
+        <h3>Familienrezept</h3>
+        <p>Rezepte, die seit Generationen in unserer Familie weitergegeben werden.</p>
+      </div>
+      <div class="warum-card">
+        <div class="warum-icon"><i data-feather="award"></i></div>
+        <h3>Treueprogramm</h3>
+        <p>Bei jeder Bestellung sammelst du Punkte für deinen nächsten Rabatt.</p>
+      </div>
+    </div>
+  </section>
+
   <main class="container">
 
     <!-- SPEISEKARTE -->
-    <section id="speisekarte">
+    <section id="speisekarte" class="speisekarte-panel">
       <div class="section-header">
+        <span class="section-eyebrow">Frisch aus unserem Ofen</span>
         <h2>Unsere Speisekarte</h2>
+        <div class="section-header-divider"></div>
         <p class="section-sub">Alles frisch zubereitet – jeden Tag</p>
       </div>
 
@@ -3756,6 +3739,8 @@
 
     </section>
 
+    <div class="ornament-divider" aria-hidden="true"><span></span><i data-feather="circle"></i><span></span></div>
+
     <!-- WARENKORB + BESTELLUNG nebeneinander -->
     <div id="bestellen-section" class="bestell-layout">
 
@@ -3953,12 +3938,28 @@
 
   </main>
 
+  <div class="footer-wave" aria-hidden="true"><svg viewBox="0 0 1200 48" preserveAspectRatio="none"><path d="M0,48 L0,20 Q150,0 300,20 T600,20 T900,20 T1200,20 L1200,48 Z"/></svg></div>
+
   <!-- FOOTER -->
   <footer class="footer">
     <div class="footer-inner">
-      <p class="footer-logo">Pizzeria Pinocchio</p>
-      <p>Olfen &nbsp;|&nbsp; Tel: 02595 7688</p>
-      <p class="footer-links"><a href="impressum.html">Impressum</a> &nbsp;|&nbsp; <a href="datenschutz.html">Datenschutz</a></p>
+      <div class="footer-top">
+        <div class="footer-brand">
+          <p class="footer-logo">Pinocchio</p>
+          <p class="footer-tagline">Pizzeria · Olfen</p>
+        </div>
+        <div class="footer-col">
+          <strong>Kontakt</strong>
+          <p>Marktplatz 6, 59399 Olfen</p>
+          <p>Tel: 02595 7688</p>
+        </div>
+        <div class="footer-col">
+          <strong>Rechtliches</strong>
+          <p class="footer-links"><a href="impressum.html">Impressum</a></p>
+          <p class="footer-links"><a href="datenschutz.html">Datenschutz</a></p>
+        </div>
+      </div>
+      <div class="footer-divider"></div>
       <p class="footer-copy">© 2026 Pizzeria Pinocchio. Alle Rechte vorbehalten.</p>
     </div>
   </footer>

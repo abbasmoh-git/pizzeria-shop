@@ -12,6 +12,13 @@ import secrets
 import uuid
 import hashlib
 import requests
+import zipfile
+import io
+import tempfile
+import shutil
+import threading
+import time
+import base64
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 import stripe
@@ -3062,3 +3069,173 @@ def konto_account_loeschen(eingabe: KontoLoeschung, response: Response, kunde: s
 
     response.delete_cookie(SESSION_COOKIE_NAME, path="/")
     return {"status": "ok"}
+
+
+# ===== AUTOMATISCHES OFFSITE-BACKUP (SQLite) =====
+# Einmal taeglich wird ein konsistenter Snapshot der SQLite-Datenbank erstellt
+# (ueber die eingebaute SQLite-Backup-API via conn.backup(), die - anders als
+# ein einfaches Kopieren der Datei - auch bei gleichzeitigen Schreibzugriffen
+# immer ein korrektes, nicht halb geschriebenes Abbild liefert), als ZIP
+# komprimiert und per Brevo-E-Mail an die Absender-Adresse verschickt - bewusst
+# AUSSERHALB der Render-Disk, damit ein Ausfall oder Verlust der Disk nicht
+# automatisch auch die einzige Sicherung mitreisst.
+#
+# Vor dem Versand wird jedes Backup in einer komplett separaten temporaeren
+# Datei wiederhergestellt und geprueft: PRAGMA integrity_check (SQLite prueft
+# damit die komplette Datenbankstruktur auf Beschaedigung) UND ein Vergleich
+# der Zeilenzahl jeder Tabelle gegen die Live-Datenbank. Schlaegt eine der
+# beiden Pruefungen fehl, wird NICHTS verschickt, sondern nur geloggt - eine
+# beschaedigte Sicherung waere schlimmer als keine, weil sie falsche
+# Sicherheit vorgaukelt.
+#
+# Hinweis fuer spaeter, falls der Dienst je mit mehreren parallelen Worker-
+# Prozessen laeuft: dieser einfache In-Prozess-Hintergrundthread wuerde dann
+# pro Worker einmal laufen (mehrfacher Versand). Fuer den aktuellen Betrieb mit
+# einem einzelnen Prozess ist das kein Problem.
+
+BACKUP_EMPFAENGER_EMAIL = os.getenv("BACKUP_EMPFAENGER_EMAIL", MAIL_ABSENDER_ADRESSE)
+BACKUP_INTERVALL_SEKUNDEN = int(os.getenv("BACKUP_INTERVALL_SEKUNDEN", str(24 * 60 * 60)))
+
+
+def _tabellen_zeilenzahlen(db_pfad: str) -> dict:
+    """Liefert {tabellenname: anzahl_zeilen} fuer alle echten Tabellen (ohne
+    sqlite-interne Tabellen) - dient dem Vergleich Live-DB vs. wiederhergestelltes
+    Backup."""
+    conn = sqlite3.connect(db_pfad)
+    try:
+        tabellen = [
+            zeile[0]
+            for zeile in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        ]
+        return {
+            tabelle: conn.execute(f"SELECT COUNT(*) FROM {tabelle}").fetchone()[0]
+            for tabelle in tabellen
+        }
+    finally:
+        conn.close()
+
+
+def erstelle_und_pruefe_backup() -> Optional[bytes]:
+    """Erstellt einen konsistenten Snapshot der Live-Datenbank, prueft ihn in
+    einer separaten temporaeren Datei auf Integritaet und darauf, dass alle
+    Tabellen exakt dieselbe Zeilenzahl wie die Live-DB haben. Gibt die
+    ZIP-komprimierten Rohdaten zurueck, oder None, wenn eine Pruefung
+    fehlschlaegt (dann wird kein Backup verschickt)."""
+    snapshot_pfad = tempfile.mktemp(suffix=".db", prefix="pinocchio-backup-")
+    try:
+        quelle = sqlite3.connect(DB_PFAD)
+        ziel = sqlite3.connect(snapshot_pfad)
+        try:
+            quelle.backup(ziel)
+        finally:
+            ziel.close()
+            quelle.close()
+
+        restore_pfad = tempfile.mktemp(suffix=".db", prefix="pinocchio-restore-test-")
+        try:
+            shutil.copy(snapshot_pfad, restore_pfad)
+            restore_conn = sqlite3.connect(restore_pfad)
+            try:
+                integritaet = restore_conn.execute("PRAGMA integrity_check;").fetchone()[0]
+            finally:
+                restore_conn.close()
+            if integritaet != "ok":
+                print("Backup-Integritaetspruefung fehlgeschlagen:", integritaet)
+                return None
+
+            live_zeilen = _tabellen_zeilenzahlen(DB_PFAD)
+            restore_zeilen = _tabellen_zeilenzahlen(restore_pfad)
+            if live_zeilen != restore_zeilen:
+                print(
+                    "Backup-Pruefung: Zeilenzahlen weichen ab - Live:",
+                    live_zeilen,
+                    "Wiederhergestellt:",
+                    restore_zeilen,
+                )
+                return None
+        finally:
+            if os.path.exists(restore_pfad):
+                os.remove(restore_pfad)
+
+        with open(snapshot_pfad, "rb") as datei:
+            rohdaten = datei.read()
+        # Echtes ZIP-Archiv statt gzip: Brevo's Anhang-Upload akzeptiert laut
+        # Dokumentation nur eine feste Liste bekannter Dateiendungen (u.a. zip,
+        # aber kein gz) - ein roher gzip-Stream mit ".gz"-Endung wird von Brevo
+        # mit "Unsupported file format: gz" abgelehnt.
+        zip_puffer = io.BytesIO()
+        with zipfile.ZipFile(zip_puffer, "w", zipfile.ZIP_DEFLATED) as zip_datei:
+            zip_datei.writestr("bestellungen.db", rohdaten)
+        return zip_puffer.getvalue()
+    finally:
+        if os.path.exists(snapshot_pfad):
+            os.remove(snapshot_pfad)
+
+
+def sende_backup_email(zip_daten: bytes) -> bool:
+    """Verschickt das gezippte Backup als E-Mail-Anhang ueber Brevo.
+    Ein fehlgeschlagener Versand wird nur geloggt, wirft keine Exception nach
+    aussen (der Hintergrund-Thread soll dadurch nicht sterben)."""
+    if not BACKUP_EMPFAENGER_EMAIL or not BREVO_API_KEY or not MAIL_ABSENDER_ADRESSE:
+        print(
+            "Backup-E-Mail nicht gesendet (BACKUP_EMPFAENGER_EMAIL/BREVO_API_KEY/"
+            "MAIL_ABSENDER_ADRESSE fehlt in .env)"
+        )
+        return False
+    heute_text = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    dateiname = f"pinocchio-backup-{heute_text}.zip"
+    try:
+        antwort = requests.post(
+            "https://api.brevo.com/v3/smtp/email",
+            headers={
+                "api-key": BREVO_API_KEY,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            json={
+                "sender": {"name": MAIL_ABSENDER_NAME, "email": MAIL_ABSENDER_ADRESSE},
+                "to": [{"email": BACKUP_EMPFAENGER_EMAIL}],
+                "subject": f"Pinocchio DB-Backup {heute_text}",
+                "textContent": (
+                    "Automatisches taegliches Datenbank-Backup im Anhang "
+                    "(als ZIP komprimiert). Vor dem Versand erfolgreich auf "
+                    "Integritaet geprueft (PRAGMA integrity_check + "
+                    "Zeilenzahl-Abgleich)."
+                ),
+                "attachment": [
+                    {
+                        "name": dateiname,
+                        "content": base64.b64encode(zip_daten).decode("ascii"),
+                    }
+                ],
+            },
+            timeout=20,
+        )
+        antwort.raise_for_status()
+        return True
+    except Exception as e:
+        print("Backup-E-Mail-Versand fehlgeschlagen:", e)
+        return False
+
+
+def _taeglicher_backup_hintergrundlauf() -> None:
+    while True:
+        try:
+            zip_daten = erstelle_und_pruefe_backup()
+            if zip_daten is not None:
+                erfolg = sende_backup_email(zip_daten)
+                print(
+                    "Taegliches Backup",
+                    "erfolgreich versendet" if erfolg else "Versand fehlgeschlagen",
+                    f"({len(zip_daten)} Bytes komprimiert)",
+                )
+            else:
+                print("Taegliches Backup uebersprungen: Integritaetspruefung fehlgeschlagen")
+        except Exception as e:
+            print("Backup-Lauf fehlgeschlagen:", e)
+        time.sleep(BACKUP_INTERVALL_SEKUNDEN)
+
+
+threading.Thread(target=_taeglicher_backup_hintergrundlauf, daemon=True).start()
