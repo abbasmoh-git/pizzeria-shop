@@ -6,7 +6,7 @@
 // die echte Backend-URL verwendet. Beim Umzug auf eine eigene Domain oder bei
 // einer neuen Render-Backend-Adresse muss nur RENDER_BACKEND_URL unten
 // angepasst werden, nicht mehr jede Datei einzeln.
-const RENDER_BACKEND_URL = "https://pinocchio-api.onrender.com";
+const RENDER_BACKEND_URL = "https://api.pinocchio-olfen.com";
 const LOKALE_BACKEND_URL = "http://127.0.0.1:8000";
 const _IST_LOKAL = ["localhost", "127.0.0.1"].includes(window.location.hostname);
 const BACKEND_URL = _IST_LOKAL ? LOKALE_BACKEND_URL : RENDER_BACKEND_URL;
