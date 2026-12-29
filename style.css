@@ -58,11 +58,11 @@ body {
 }
 
 .nav-logo {
-  font-family: 'Pacifico', cursive;
-  font-size: 26px;
-  font-weight: 400;
-  color: #b7331f;
-  letter-spacing: 0;
+  font-family: 'Baloo 2', sans-serif;
+  font-size: 24px;
+  font-weight: 800;
+  color: #cc2318;
+  letter-spacing: 0.3px;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -211,12 +211,15 @@ body {
 }
 
 .hero h1 {
-  font-family: 'Pacifico', cursive;
-  font-size: clamp(50px, 9vw, 86px);
-  color: #fff8ec;
-  line-height: 1.15;
-  font-weight: 400;
-  text-shadow: 0 3px 0 rgba(0,0,0,0.15);
+  font-family: 'Baloo 2', sans-serif;
+  font-size: clamp(46px, 8vw, 78px);
+  color: #cc2318;
+  line-height: 1.1;
+  font-weight: 800;
+  letter-spacing: 1px;
+  -webkit-text-stroke: 7px #fdf6e8;
+  paint-order: stroke fill;
+  text-shadow: 0 4px 0 rgba(0,0,0,0.15);
   margin-bottom: 8px;
 }
 
@@ -1402,9 +1405,9 @@ body {
 }
 
 .footer-logo {
-  font-family: 'Pacifico', cursive;
-  font-size: 26px;
-  font-weight: 400;
+  font-family: 'Baloo 2', sans-serif;
+  font-size: 24px;
+  font-weight: 800;
   margin-bottom: 2px;
   color: #cf4a2f;
 }
