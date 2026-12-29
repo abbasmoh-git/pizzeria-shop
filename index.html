@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Pizzeria Pinocchio – Olfen</title>
   <link rel="stylesheet" href="style.css">
-  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;900&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Pacifico&family=Caveat:wght@600;700&family=Playfair+Display:wght@700;900&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/feather-icons/4.29.0/feather.min.js"></script>
 </head>
 <body>
@@ -26,6 +26,7 @@
   <path d="M120,63 L137,59 L120,68 Z" fill="currentColor"/>
   <circle cx="92" cy="60" r="2.2" fill="currentColor"/>
   <circle cx="104" cy="60" r="2.2" fill="currentColor"/>
+  <path d="M92,68 Q100,73 108,68" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/>
   <circle cx="100" cy="86" r="3" stroke="currentColor" stroke-width="3"/>
   <path d="M86,92 L114,92 L118,138 L82,138 Z" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round"/>
   <line x1="92" y1="92" x2="92" y2="138" stroke="#c08a2e" stroke-width="3"/>
@@ -58,7 +59,7 @@
         <li><a href="#kontakt">Kontakt</a></li>
         <li id="nav-konto-aus"><a href="#" class="nav-btn nav-konto-link" onclick="oeffneKontoModal('login'); return false;">Anmelden</a></li>
         <li id="nav-konto-an" style="display:none"><a href="#" class="nav-btn nav-konto-link nav-konto-link-an" onclick="oeffneKontoPanel(); return false;"><i data-feather="user" style="width:15px;height:15px;vertical-align:-2px;margin-right:4px"></i><span id="nav-konto-vorname">Mein Konto</span></a></li>
-        <li><a href="#bestellen-section" class="nav-btn">Jetzt bestellen</a></li>
+        <li><a href="#bestellen-section" class="nav-btn nav-btn-main">Jetzt bestellen</a></li>
       </ul>
       <button class="burger" onclick="toggleMenu()">&#9776;</button>
     </div>
@@ -76,9 +77,10 @@
   <header class="hero">
     <div class="hero-overlay">
       <div class="hero-content">
+        <span class="hero-script">Buonissimo!</span>
         <p class="hero-sub">Willkommen bei</p>
-        <h1>Pizzeria Pinocchio</h1>
-        <p class="hero-ort">Olfen</p>
+        <h1>Pinocchio</h1>
+        <p class="hero-ort">Pizzeria · Olfen</p>
         <p class="hero-tagline">Frisch gebacken. Mit Liebe gemacht. Direkt zu dir.</p>
         <div class="hero-badges">
           <span class="badge">Lieferung & Abholung</span>
@@ -87,6 +89,8 @@
       </div>
     </div>
   </header>
+
+  <div class="hero-divider" aria-hidden="true"><svg viewBox="0 0 1200 60" preserveAspectRatio="none"><path d="M0,0 L0,30 Q150,60 300,30 T600,30 T900,30 T1200,30 L1200,0 Z"/></svg></div>
 
   <!-- MARKENWELT -->
   <section class="marken-story">
@@ -104,6 +108,7 @@
   <path d="M120,63 L137,59 L120,68 Z" fill="currentColor"/>
   <circle cx="92" cy="60" r="2.2" fill="currentColor"/>
   <circle cx="104" cy="60" r="2.2" fill="currentColor"/>
+  <path d="M92,68 Q100,73 108,68" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/>
   <circle cx="100" cy="86" r="3" stroke="currentColor" stroke-width="3"/>
   <path d="M86,92 L114,92 L118,138 L82,138 Z" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round"/>
   <line x1="92" y1="92" x2="92" y2="138" stroke="#c08a2e" stroke-width="3"/>
@@ -130,6 +135,7 @@
   <circle cx="120" cy="168" r="3.5" stroke="currentColor" stroke-width="3"/>
   <line x1="120" y1="168" x2="122" y2="184" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/>
 </svg></div>
+      <span class="marken-eyebrow">Fatto con amore</span>
       <h2>Von Hand gemacht, mit Herz serviert</h2>
       <p>Bei uns kommt nichts aus der Tiefkühltruhe: Teig, Soßen und Belag werden jeden Tag frisch zubereitet – nach Rezepten, die bei uns in der Familie liegen. Keine Show, kein Schnickschnack. Einfach ehrliches, italienisches Handwerk aus Olfen.</p>
       <span class="marken-story-unterschrift">— Euer Team von Pinocchio</span>
