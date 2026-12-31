@@ -2048,7 +2048,7 @@ def checkout_session(bestellung: Bestellung, kunde: sqlite3.Row = Depends(pruefe
 
     try:
         session = stripe.checkout.Session.create(
-            payment_method_types=payment_methods,
+            allowed_payment_method_types=payment_methods,
             line_items=[{
                 "price_data": {
                     "currency": "eur",
